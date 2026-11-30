@@ -30,6 +30,7 @@ import {
   Palette,
   MapPin,
   Navigation,
+  Lock,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
 import { slugify } from "@/lib/utils";
@@ -182,14 +183,18 @@ export default function StoreSettingsPage() {
     }
   }, [store, isDirty]);
 
+  const isSlugLocked = Boolean(store.slug && store.slug.trim());
+
   const handleStoreNameChange = (val: string) => {
     if (savingRef.current) return;
     setIsDirty(true);
     setSavedSuccess(false);
     setStoreName(val);
-    const autoOldSlug = slugify(storeName);
-    if (!slug || slug === autoOldSlug) {
-      setSlug(slugify(val));
+    if (!isSlugLocked) {
+      const autoOldSlug = slugify(storeName);
+      if (!slug || slug === autoOldSlug) {
+        setSlug(slugify(val));
+      }
     }
   };
 
@@ -203,7 +208,7 @@ export default function StoreSettingsPage() {
     setIsSaving(true);
 
     const trimmedName = storeName.trim();
-    const cleanSlug = slugify(slug.trim());
+    const cleanSlug = isSlugLocked ? store.slug.trim() : slugify(slug.trim());
     if (!trimmedName || !cleanSlug) {
       savingRef.current = false;
       setIsSaving(false);
@@ -689,21 +694,42 @@ export default function StoreSettingsPage() {
                   </div>
 
                   <div>
-                    <label className="block font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                      Đường dẫn trang cửa hàng *
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-bold text-neutral-700 dark:text-neutral-300">
+                        Đường dẫn trang cửa hàng *
+                      </label>
+                      {isSlugLocked && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-[10px] font-bold text-neutral-500 dark:text-neutral-400">
+                          <Lock className="w-3 h-3" />
+                          <span>Cố định</span>
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center">
-                      <span className="px-3 py-2.5 bg-neutral-100 dark:bg-neutral-800 border border-r-0 border-neutral-200 dark:border-neutral-700 rounded-l-xl text-neutral-500 font-mono text-[11px]">
+                      <span className="px-3 py-2.5 bg-neutral-100 dark:bg-neutral-800 border border-r-0 border-neutral-200 dark:border-neutral-700 rounded-l-xl text-neutral-500 dark:text-neutral-400 font-mono text-[11px]">
                         /s/
                       </span>
                       <input
                         type="text"
                         required
-                        value={slug}
-                        onChange={(e) => setSlug(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-r-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-mono text-xs"
+                        readOnly={isSlugLocked}
+                        disabled={isSlugLocked}
+                        value={isSlugLocked ? store.slug : slug}
+                        onChange={(e) => {
+                          if (!isSlugLocked) setSlug(e.target.value);
+                        }}
+                        className={`w-full px-3.5 py-2.5 rounded-r-xl border border-neutral-200 dark:border-neutral-700 font-mono text-xs ${
+                          isSlugLocked
+                            ? "bg-neutral-100/80 dark:bg-neutral-800/50 text-neutral-500 dark:text-neutral-400 cursor-not-allowed select-all"
+                            : "bg-neutral-50 dark:bg-neutral-800"
+                        }`}
                       />
                     </div>
+                    <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
+                      {isSlugLocked
+                        ? "Đường dẫn đã được cố định sau lần tạo đầu tiên và không thể sửa để giữ ổn định mã QR & link đã chia sẻ."
+                        : "Đường dẫn này sẽ được cố định vĩnh viễn sau khi bạn lưu lần đầu."}
+                    </p>
                   </div>
 
                   <div className="md:col-span-2">

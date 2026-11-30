@@ -253,7 +253,7 @@ test("createOfferOrder computes non-zero physical menu subtotal and accepts ON_S
   assert.equal(svcOrder.fulfillment_snapshot?.method_type, "ON_SITE_SERVICE");
 });
 
-test("syncStoreWithPaymentAccounts normalizes slug, cascades offer.store_slug, and rejects empty/duplicate slugs", () => {
+test("syncStoreWithPaymentAccounts locks existing store slug after creation and rejects empty/changed slugs", () => {
   const db = makeCoreDb();
 
   // Omitting slug keeps existing slug cleanly
@@ -268,19 +268,26 @@ test("syncStoreWithPaymentAccounts normalizes slug, cascades offer.store_slug, a
     (err: any) => err instanceof CommandError && err.code === "INVALID_STORE_SLUG" && err.status === 400
   );
 
-  // Duplicate slug -> 409
+  // Attempting to change an already-provisioned slug -> 400 STORE_SLUG_LOCKED
   assert.throws(
     () => syncStoreWithPaymentAccounts(db as any, seller, { store: { id: "store_core", slug: "other-shop" } }),
-    (err: any) => err instanceof CommandError && err.code === "STORE_SLUG_CONFLICT" && err.status === 409
+    (err: any) => err instanceof CommandError && err.code === "STORE_SLUG_LOCKED" && err.status === 400
   );
 
-  // Vietnamese name/slug -> normalized & cascaded to offers
+  assert.throws(
+    () =>
+      syncStoreWithPaymentAccounts(db as any, seller, {
+        store: { id: "store_core", store_name: "Cửa Hàng Cà Phê", slug: "Cửa Hàng Cà Phê 2026" },
+      }),
+    (err: any) => err instanceof CommandError && err.code === "STORE_SLUG_LOCKED" && err.status === 400
+  );
+
+  // Renaming store while sending the same locked slug succeeds cleanly
   const updated = syncStoreWithPaymentAccounts(db as any, seller, {
-    store: { id: "store_core", store_name: "Cửa Hàng Cà Phê", slug: "Cửa Hàng Cà Phê 2026" },
+    store: { id: "store_core", store_name: "Cửa Hàng Cà Phê", slug: "old-core-shop" },
   });
-  assert.equal(updated.store.slug, "cua-hang-ca-phe-2026");
-  assert.equal(db.offers[0].store_slug, "cua-hang-ca-phe-2026");
-  assert.equal(db.offers[1].store_slug, "cua-hang-ca-phe-2026");
+  assert.equal(updated.store.store_name, "Cửa Hàng Cà Phê");
+  assert.equal(updated.store.slug, "old-core-shop");
 });
 
 test("createOfferOrder generates VietQR qr_code_url and quoteOrderShipping updates QR amount for SHIPPING_QUOTE_LATER", () => {

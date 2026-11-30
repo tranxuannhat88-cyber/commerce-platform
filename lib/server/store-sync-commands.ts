@@ -125,6 +125,13 @@ export function syncStoreWithPaymentAccounts(
     if (!normalizedSlug) {
       throw new CommandError("INVALID_STORE_SLUG", "Đường dẫn trang cửa hàng (/s/...) không được để trống.", 400);
     }
+    if (existing.slug && normalizedSlug !== existing.slug.toLowerCase()) {
+      throw new CommandError(
+        "STORE_SLUG_LOCKED",
+        "Đường dẫn trang cửa hàng đã được cố định sau khi tạo và không thể thay đổi.",
+        400
+      );
+    }
     const slugConflict = db.stores.some(
       (row) => row.id !== existing.id && (row.slug || "").toLowerCase() === normalizedSlug
     );
@@ -135,7 +142,7 @@ export function syncStoreWithPaymentAccounts(
         409
       );
     }
-    resolvedSlug = normalizedSlug;
+    resolvedSlug = existing.slug || normalizedSlug;
   }
 
   let savedStore: Store = {
