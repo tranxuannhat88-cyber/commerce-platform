@@ -172,7 +172,7 @@ export default function BuyerRequestsPage() {
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white text-xs font-bold shadow-md shadow-teal-900/20 transition-all cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          <span>+ Đăng Yêu Cầu Mới (RFQ)</span>
+          <span>Đăng Yêu Cầu Mới (RFQ)</span>
         </button>
       </div>
 

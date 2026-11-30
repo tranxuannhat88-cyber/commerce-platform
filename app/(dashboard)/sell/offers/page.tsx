@@ -1628,10 +1628,10 @@ function OffersContent() {
                 );
                 setIsCreateOpen(true);
               }}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition-all cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white text-xs font-bold shadow-md shadow-[#00A88F]/20 transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>+ Tạo Offer Mới</span>
+              <span>Tạo Offer Mới</span>
             </button>
           )}
         </div>

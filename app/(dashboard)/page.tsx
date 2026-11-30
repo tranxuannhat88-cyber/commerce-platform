@@ -264,7 +264,7 @@ export default function DashboardPage() {
         {/* Tiền đã thu */}
         <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-xs">
           <div className="flex items-center justify-between text-neutral-500 text-xs font-medium">
-            <span>Tiền Đã Thu (Cash)</span>
+            <span>Tiền Đã Thu</span>
             <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950 flex items-center justify-center">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
             </div>

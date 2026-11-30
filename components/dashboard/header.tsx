@@ -85,34 +85,34 @@ export function DashboardHeader() {
 
   return (
     <>
-      <header className="h-16 border-b border-neutral-200 dark:border-neutral-800 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30">
+      <header className="h-16 border-b border-neutral-200 dark:border-neutral-800 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-md px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-3 sticky top-0 z-30">
         {/* Left: Mobile Menu Trigger & Context Indicator */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           <button
             onClick={() => setShowMobileDrawer(true)}
-            className="lg:hidden p-2 rounded-xl text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+            className="lg:hidden p-1.5 sm:p-2 rounded-xl text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors shrink-0"
             title="Menu điều hướng"
           >
             <Menu className="w-5 h-5" />
           </button>
 
-          <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-            <span className="font-bold text-neutral-900 dark:text-neutral-100 truncate max-w-[160px] sm:max-w-[260px]">
+          <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 min-w-0">
+            <span className="font-bold text-neutral-900 dark:text-neutral-100 truncate max-w-[92px] sm:max-w-[260px]">
               {headerDisplayName}
             </span>
-            <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700">•</span>
-            <span className="text-[11px] font-semibold text-[#007C73] dark:text-[#00D1C2] hidden sm:inline">
+            <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700 shrink-0">•</span>
+            <span className="text-[11px] font-semibold text-[#007C73] dark:text-[#00D1C2] hidden sm:inline whitespace-nowrap">
               {currentContext.context_type === "PERSONAL" ? "👤 Cá nhân" : `🏢 Tổ chức (${currentContext.role || "Owner"})`}
             </span>
           </div>
         </div>
 
         {/* Action Buttons & Notifications */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-1 sm:gap-3 shrink-0">
           {/* Quick QR button */}
           <button
             onClick={() => setShowStoreQR(true)}
-            className="p-1.5 sm:px-3 sm:py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 hover:bg-[#E6F7F4] hover:text-[#007C73] dark:hover:bg-teal-950/40 rounded-xl transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            className="p-1.5 sm:px-3 sm:py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 hover:bg-[#E6F7F4] hover:text-[#007C73] dark:hover:bg-teal-950/40 rounded-xl transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             title="Mã QR Cửa Hàng"
           >
             <QrCode className="w-4 h-4 text-[#00A88F]" />
@@ -120,18 +120,18 @@ export function DashboardHeader() {
           </button>
 
           {/* Quick Actions */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <Link
               href="/sell/offers?create=true"
-              className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white bg-[#00A88F] hover:bg-[#007C73] rounded-xl shadow-xs transition-colors"
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-white bg-[#00A88F] hover:bg-[#007C73] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0"
             >
-              <Tag className="w-3.5 h-3.5" />
+              <Tag className="w-3.5 h-3.5 shrink-0" />
               <span>+ Offer</span>
             </Link>
 
             <Link
               href="/buy/requests?create=true"
-              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-100 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl transition-colors border border-neutral-200 dark:border-neutral-700"
+              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-100 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl transition-colors border border-neutral-200 dark:border-neutral-700 whitespace-nowrap shrink-0"
             >
               <FileQuestion className="w-3.5 h-3.5 text-[#00A88F]" />
               <span>+ RFQ</span>
@@ -142,7 +142,7 @@ export function DashboardHeader() {
         <button
           type="button"
           onClick={() => setIsCartOpen(true)}
-          className="relative p-2 text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+          className="relative p-1.5 sm:p-2 text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
           title="Giỏ hàng của tôi"
         >
           <ShoppingCart className="w-4 h-4" />
@@ -154,13 +154,13 @@ export function DashboardHeader() {
         </button>
 
         {/* Notification Bell */}
-        <div className="relative">
+        <div className="relative shrink-0">
           <button
             onClick={() => {
               unlockNotificationAudio();
               setShowNotifications(!showNotifications);
             }}
-            className="relative p-2 text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+            className="relative p-1.5 sm:p-2 text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
           >
             <Bell className="w-4 h-4" />
             {unreadCount > 0 && (
@@ -233,7 +233,7 @@ export function DashboardHeader() {
         </div>
 
         {/* User Account Dropdown Menu (Profile, Plan & Logout) */}
-        <div ref={accountMenuRef} className="relative pl-2 border-l border-neutral-200 dark:border-neutral-800">
+        <div ref={accountMenuRef} className="relative pl-1.5 sm:pl-2 border-l border-neutral-200 dark:border-neutral-800 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -242,7 +242,7 @@ export function DashboardHeader() {
             }}
             aria-expanded={showAccountMenu}
             aria-haspopup="menu"
-            className="flex items-center gap-2 p-1 pr-1.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800/80 transition-colors cursor-pointer"
+            className="flex items-center gap-1 sm:gap-2 p-0.5 sm:p-1 sm:pr-1.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800/80 transition-colors cursor-pointer"
             title="Tài khoản, Gói dịch vụ & Đăng xuất"
           >
             <div className="w-8 h-8 rounded-xl bg-linear-to-tr from-[#00A88F] to-[#007C73] text-white flex items-center justify-center font-bold text-xs shadow-xs overflow-hidden shrink-0 border border-[#00A88F]/30">
@@ -265,7 +265,7 @@ export function DashboardHeader() {
               </p>
             </div>
             <ChevronDown
-              className={`w-3.5 h-3.5 text-neutral-400 transition-transform duration-150 ${
+              className={`hidden sm:block w-3.5 h-3.5 text-neutral-400 transition-transform duration-150 ${
                 showAccountMenu ? "rotate-180" : ""
               }`}
             />

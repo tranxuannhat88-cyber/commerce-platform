@@ -649,7 +649,7 @@ export default function StoreSettingsPage() {
             href={`/s/${slug || "invamax-workspace"}`}
             target="_blank"
             title="Mở trang cửa hàng công khai trong tab mới"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white shadow-xs transition-colors"
           >
             <span>Mở trang công khai</span>
             <ExternalLink className="w-4 h-4" />
