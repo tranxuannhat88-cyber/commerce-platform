@@ -12,6 +12,7 @@ interface PublicStoreActiveOffersProps {
   storeSlug: string;
   brandColor?: string;
   accentColor?: string;
+  previewDevice?: "DESKTOP" | "TABLET" | "MOBILE";
 }
 
 export function PublicStoreActiveOffers({
@@ -19,10 +20,18 @@ export function PublicStoreActiveOffers({
   storeSlug,
   brandColor = "#00A88F",
   accentColor = "#00D1C2",
+  previewDevice,
 }: PublicStoreActiveOffersProps) {
   if (!offers || offers.length === 0) {
     return null;
   }
+
+  const gridClass =
+    previewDevice === "MOBILE"
+      ? "grid grid-cols-1 gap-3.5"
+      : previewDevice === "TABLET"
+      ? "grid grid-cols-2 gap-4"
+      : "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5";
 
   return (
     <section className="space-y-4">
@@ -36,7 +45,7 @@ export function PublicStoreActiveOffers({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+      <div className={gridClass}>
         {offers.map((offer) => {
           const isCombo = Boolean(offer.is_combo && offer.items && offer.items.length > 0);
           const isCatalog = !isCombo && (offer.offer_structure === "MENU_CATALOG" || (offer.items && offer.items.length > 1));

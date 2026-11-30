@@ -320,7 +320,13 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
       />
 
       {/* MAIN COMMERCE CONTAINER */}
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8">
+      <main
+        className={`max-w-6xl mx-auto ${
+          customizationOverrides?.previewDevice === "MOBILE"
+            ? "px-3 py-5 space-y-6"
+            : "px-4 sm:px-6 py-6 sm:py-8 space-y-8"
+        }`}
+      >
         {/* 3. SEARCH & 4. CATEGORIES */}
         {visibleSections?.categories !== false && (
           <div ref={searchInputRef} className="space-y-3 pt-1">
@@ -346,6 +352,7 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
             storeSlug={store.slug || storeSlug || "auto"}
             brandColor={brandColor}
             accentColor={accentColor}
+            previewDevice={customizationOverrides?.previewDevice}
           />
         )}
 
@@ -358,6 +365,7 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
             brandColor={brandColor}
             onAddToCart={handleAddToCart}
             onBuyNow={handleBuyNow}
+            previewDevice={customizationOverrides?.previewDevice}
           />
         )}
 
@@ -367,6 +375,7 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
             trust={trust}
             isVerified={effectiveData.isVerified}
             brandColor={brandColor}
+            previewDevice={customizationOverrides?.previewDevice}
           />
         )}
 
@@ -388,6 +397,7 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
             paymentMethods={paymentMethods}
             fulfillmentMethods={fulfillmentMethods}
             brandColor={brandColor}
+            previewDevice={customizationOverrides?.previewDevice}
           />
         )}
 

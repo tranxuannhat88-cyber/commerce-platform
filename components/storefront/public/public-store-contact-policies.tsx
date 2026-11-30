@@ -21,6 +21,7 @@ interface PublicStoreContactPoliciesProps {
   paymentMethods?: string[];
   fulfillmentMethods?: string[];
   brandColor?: string;
+  previewDevice?: "DESKTOP" | "TABLET" | "MOBILE";
 }
 
 export function PublicStoreContactPolicies({
@@ -30,6 +31,7 @@ export function PublicStoreContactPolicies({
   paymentMethods = [],
   fulfillmentMethods = [],
   brandColor = "#2563eb",
+  previewDevice,
 }: PublicStoreContactPoliciesProps) {
   const hasContact = Boolean(
     contact.phone || contact.email || contact.address || contact.zaloPhone || contact.websiteUrl
@@ -46,7 +48,14 @@ export function PublicStoreContactPolicies({
   }
 
   return (
-    <section id="contact" className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
+    <section
+      id="contact"
+      className={
+        previewDevice === "MOBILE"
+          ? "grid grid-cols-1 gap-4"
+          : "grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6"
+      }
+    >
       {/* 1. CONTACT CHANNELS */}
       {hasContact && (
         <div className="p-5 sm:p-6 rounded-2xl sm:rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-4">

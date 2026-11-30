@@ -13,6 +13,7 @@ interface PublicStoreProductGridProps {
   brandColor?: string;
   onAddToCart?: (product: Product) => void;
   onBuyNow?: (product: Product, offer: Offer) => void;
+  previewDevice?: "DESKTOP" | "TABLET" | "MOBILE";
 }
 
 export function PublicStoreProductGrid({
@@ -22,6 +23,7 @@ export function PublicStoreProductGrid({
   brandColor = "#00A88F",
   onAddToCart,
   onBuyNow,
+  previewDevice,
 }: PublicStoreProductGridProps) {
   if (!products || products.length === 0) {
     return (
@@ -53,8 +55,16 @@ export function PublicStoreProductGrid({
         </div>
       </div>
 
-      {/* Responsive Grid: 2 cols on mobile, 3 on tablet, 4 on desktop */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
+      {/* Responsive Grid: respects previewDevice inside /my-store phone/tablet frame */}
+      <div
+        className={
+          previewDevice === "MOBILE"
+            ? "grid grid-cols-2 gap-3"
+            : previewDevice === "TABLET"
+            ? "grid grid-cols-3 gap-4"
+            : "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5"
+        }
+      >
         {products.map((product) => {
           const displayImage =
             product.image_url ||
@@ -120,18 +130,18 @@ export function PublicStoreProductGrid({
                 </div>
 
                 {/* Body */}
-                <div className="p-3 sm:p-4 space-y-1.5">
+                <div className={`${previewDevice === "MOBILE" ? "p-2.5" : "p-3 sm:p-4"} space-y-1.5 min-w-0`}>
                   <h3
-                    className="font-bold text-xs sm:text-sm text-neutral-900 dark:text-neutral-100 line-clamp-2 leading-snug group-hover:text-[#007C73] dark:group-hover:text-[#00D1C2] transition-colors"
+                    className={`font-bold ${previewDevice === "MOBILE" ? "text-xs" : "text-xs sm:text-sm"} text-neutral-900 dark:text-neutral-100 line-clamp-2 leading-snug group-hover:text-[#007C73] dark:group-hover:text-[#00D1C2] transition-colors`}
                     title={product.name}
                   >
                     {product.name}
                   </h3>
 
                   {/* Price */}
-                  <div className="flex flex-wrap items-baseline gap-1.5 pt-0.5">
+                  <div className="flex flex-wrap items-baseline gap-1 pt-0.5 min-w-0">
                     <span
-                      className="text-xs sm:text-base font-black tracking-tight"
+                      className={`${previewDevice === "MOBILE" ? "text-xs" : "text-xs sm:text-base"} font-black tracking-tight break-all`}
                       style={{ color: product.price > 0 ? brandColor : undefined }}
                     >
                       {productPriceText}

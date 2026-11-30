@@ -13,12 +13,14 @@ interface PublicStoreTrustProps {
   };
   isVerified?: boolean;
   brandColor?: string;
+  previewDevice?: "DESKTOP" | "TABLET" | "MOBILE";
 }
 
 export function PublicStoreTrust({
   trust,
   isVerified = false,
   brandColor = "#2563eb",
+  previewDevice,
 }: PublicStoreTrustProps) {
   // If seller is completely new with no verified records, show clean truthful notice
   if (!trust.hasRealTrustData && !isVerified) {
@@ -34,7 +36,7 @@ export function PublicStoreTrust({
         </h3>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      <div className={previewDevice === "MOBILE" ? "grid grid-cols-2 gap-2.5" : "grid grid-cols-2 sm:grid-cols-3 gap-3"}>
         {/* Rating Metric */}
         {trust.ratingAverage !== null ? (
           <div className="p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-100 dark:border-neutral-800">
