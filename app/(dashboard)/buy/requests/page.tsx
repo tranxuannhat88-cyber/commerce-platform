@@ -377,28 +377,28 @@ export default function BuyerRequestsPage() {
 
                 <div className="space-y-2.5 max-h-52 overflow-y-auto pr-1">
                   {requestItemsList.map((item, idx) => (
-                    <div key={idx} className="p-2.5 rounded-xl bg-white dark:bg-neutral-900 border space-y-2 text-xs">
+                    <div key={idx} className="p-2.5 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 space-y-2 text-xs">
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
                           placeholder="Tên chi tiết / vật tư"
                           value={item.name}
                           onChange={(e) => handleUpdateItemField(idx, "name", e.target.value)}
-                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border text-xs font-bold"
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 text-xs font-bold text-neutral-900 dark:text-neutral-100"
                         />
                         <input
                           type="number"
                           placeholder="Số lượng"
                           value={item.quantity}
                           onChange={(e) => handleUpdateItemField(idx, "quantity", e.target.value)}
-                          className="w-20 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border text-xs font-bold"
+                          className="w-20 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 text-xs font-bold text-neutral-900 dark:text-neutral-100"
                         />
                         <input
                           type="text"
                           placeholder="ĐVT"
                           value={item.unit}
                           onChange={(e) => handleUpdateItemField(idx, "unit", e.target.value)}
-                          className="w-16 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border text-xs text-neutral-600"
+                          className="w-16 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 text-xs font-bold text-neutral-900 dark:text-neutral-100 text-center"
                         />
                         <input
                           type="text"
@@ -406,7 +406,7 @@ export default function BuyerRequestsPage() {
                           placeholder="Giá mục tiêu"
                           value={item.target_price}
                           onChange={(e) => handleUpdateItemField(idx, "target_price", e.target.value)}
-                          className="w-28 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border text-xs font-mono font-bold text-right"
+                          className="w-28 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 text-xs font-mono font-bold text-neutral-900 dark:text-neutral-100 text-right"
                         />
                         <button
                           type="button"
@@ -423,7 +423,7 @@ export default function BuyerRequestsPage() {
                         placeholder="Quy cách / Dung sai / Tiêu chuẩn kỹ thuật..."
                         value={item.specification}
                         onChange={(e) => handleUpdateItemField(idx, "specification", e.target.value)}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border text-xs text-neutral-600"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 text-xs text-neutral-900 dark:text-neutral-100"
                       />
                     </div>
                   ))}
