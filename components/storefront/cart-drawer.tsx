@@ -731,7 +731,7 @@ export function CartProvider({
 
       {/* Auth Required Prompt Modal */}
       {authPrompt && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
           <div className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 p-6 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -876,7 +876,7 @@ export function CartDrawer({ storeSlug }: { storeSlug: string }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden animate-in fade-in">
+    <div className="fixed inset-0 z-[9000] overflow-hidden animate-in fade-in">
       <div
         className="absolute inset-0 bg-black/50 backdrop-blur-xs transition-opacity"
         onClick={() => setIsCartOpen(false)}

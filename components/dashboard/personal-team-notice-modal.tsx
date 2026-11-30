@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import React from "react";
 import { Users, X, Sparkles, Building2, ArrowRight } from "lucide-react";
 
@@ -17,7 +19,8 @@ export function PersonalTeamNoticeModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
       <div className="relative w-full max-w-md bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl border border-neutral-200 dark:border-neutral-800 p-6 space-y-5">
         <div className="flex items-center justify-between pb-2 border-b border-neutral-100 dark:border-neutral-800">
           <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
@@ -71,5 +74,6 @@ export function PersonalTeamNoticeModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

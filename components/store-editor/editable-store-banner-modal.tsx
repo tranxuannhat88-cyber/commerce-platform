@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import React, { useState, useRef, useEffect } from "react";
 import {
   X,
@@ -408,7 +410,8 @@ export function EditableStoreBannerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs animate-in fade-in overflow-y-auto">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs animate-in fade-in overflow-y-auto">
       <div className="bg-white dark:bg-neutral-900 rounded-3xl max-w-3xl w-full border border-neutral-200 dark:border-neutral-800 shadow-2xl flex flex-col max-h-[92vh] overflow-hidden my-auto">
         {/* 1. Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
@@ -815,5 +818,6 @@ export function EditableStoreBannerModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

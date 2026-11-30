@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import { useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { X, Download, ExternalLink, CreditCard, Globe, Copy, Check, Share2 } from "lucide-react";
@@ -51,7 +53,8 @@ export function QRModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
       <div className="relative w-full max-w-md p-6 bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl border border-neutral-200 dark:border-neutral-800 text-center">
         <button
           onClick={onClose}
@@ -228,5 +231,6 @@ export function QRModal({
         })()}
       </div>
     </div>
+    </ModalPortal>
   );
 }

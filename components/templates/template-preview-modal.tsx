@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import React, { useState } from "react";
 import { X, Monitor, Tablet, Smartphone, Sparkles, Check, ShoppingBag, ArrowRight } from "lucide-react";
 import { StoreTemplate, Store, TemplateLicense } from "@/types";
@@ -34,7 +36,8 @@ export function TemplatePreviewModal({
   const isFree = template.pricing_type === "FREE" || template.price === 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9950] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
       <div className="relative w-full h-[95vh] max-w-7xl bg-neutral-900 rounded-3xl shadow-2xl border border-neutral-800 flex flex-col overflow-hidden">
         {/* Top Control Bar */}
         <div className="h-16 px-6 bg-neutral-900/90 backdrop-blur-md border-b border-neutral-800 flex items-center justify-between shrink-0">
@@ -149,5 +152,6 @@ export function TemplatePreviewModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

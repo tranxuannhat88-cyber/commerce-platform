@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import React, { useRef, useState } from "react";
 import { X, Upload, Trash2, Image as ImageIcon, Loader2 } from "lucide-react";
 import { uploadMediaFile } from "@/lib/storage/upload-client";
@@ -87,7 +89,8 @@ export function EditableStoreLogoModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
       <div className="bg-white dark:bg-neutral-900 rounded-3xl p-6 max-w-sm w-full border border-neutral-200 dark:border-neutral-800 shadow-2xl space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-neutral-100 dark:border-neutral-800">
@@ -191,5 +194,6 @@ export function EditableStoreLogoModal({
         </p>
       </div>
     </div>
+    </ModalPortal>
   );
 }

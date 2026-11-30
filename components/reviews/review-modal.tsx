@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import { useState } from "react";
 import { X, ShieldCheck, CheckCircle2, Star, Clock } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
@@ -117,7 +119,8 @@ export function ReviewModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
       <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-2xl w-full max-w-lg overflow-hidden animate-in zoom-in-95">
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
@@ -204,5 +207,6 @@ export function ReviewModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

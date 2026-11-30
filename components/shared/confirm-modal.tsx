@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import React from "react";
 import { AlertTriangle, Trash2, X, Check } from "lucide-react";
 
@@ -29,7 +31,8 @@ export function ConfirmModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
       <div
         className="relative w-full max-w-md bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl border border-neutral-200 dark:border-neutral-800 p-6 space-y-5 animate-in zoom-in-95"
         onClick={(e) => e.stopPropagation()}
@@ -115,5 +118,6 @@ export function ConfirmModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

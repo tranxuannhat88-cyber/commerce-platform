@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import React, { useState } from "react";
 import {
   X,
@@ -146,7 +148,8 @@ export function TemplateSelectorModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md animate-in fade-in overflow-hidden">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9900] flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md animate-in fade-in overflow-hidden">
       <div className="relative w-full max-w-6xl h-[90vh] max-h-[920px] bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col overflow-hidden">
         {/* Header */}
         <div className="p-5 sm:p-6 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between shrink-0 bg-white dark:bg-neutral-900 z-10">
@@ -361,5 +364,6 @@ export function TemplateSelectorModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

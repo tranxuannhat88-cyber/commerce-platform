@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Upload, Trash2, RefreshCw, Check, X, AlertCircle, Loader2, ZoomIn, ZoomOut } from "lucide-react";
 import { MediaAsset } from "@/types";
+import { ModalPortal } from "@/components/shared/modal-portal";
 
 interface StoreLogoSectionProps {
   storeId?: string;
@@ -332,7 +333,8 @@ export function StoreLogoSection({
 
       {/* 1:1 CROP & PREVIEW MODAL */}
       {cropModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+        <ModalPortal>
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
           <div className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-3xl p-6 shadow-2xl border border-neutral-200 dark:border-neutral-800 space-y-5">
             <div className="flex items-center justify-between">
               <div>
@@ -425,11 +427,13 @@ export function StoreLogoSection({
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* DELETE CONFIRMATION MODAL */}
       {deleteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+        <ModalPortal>
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
           <div className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-6 shadow-2xl border border-neutral-200 dark:border-neutral-800 space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-rose-100 dark:bg-rose-950/60 flex items-center justify-center text-rose-600 mx-auto">
               <Trash2 className="w-6 h-6" />
@@ -462,6 +466,7 @@ export function StoreLogoSection({
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

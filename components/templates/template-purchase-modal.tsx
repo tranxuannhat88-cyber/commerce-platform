@@ -1,5 +1,7 @@
 "use client";
 
+import { ModalPortal } from "@/components/shared/modal-portal";
+
 import React, { useState } from "react";
 import { X, Sparkles, Check, Download, CreditCard, ShieldCheck, Loader2 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -50,7 +52,8 @@ export function TemplatePurchaseModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in">
+    <ModalPortal>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in">
       <div className="relative w-full max-w-md bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl border border-neutral-200 dark:border-neutral-800 p-6 text-center overflow-hidden">
         <button
           onClick={onClose}
@@ -152,5 +155,6 @@ export function TemplatePurchaseModal({
         )}
       </div>
     </div>
+    </ModalPortal>
   );
 }
