@@ -81,17 +81,35 @@ export function classifyRoute(pathname: string): "PUBLIC" | "ORDER_TOKEN" | "PRO
   return "PROTECTED";
 }
 
-async function defaultVerifyAuthSession(req: NextRequest): Promise<boolean> {
+function getInternalLoopbackUrl(pathname: string): string {
+  const port = (process.env.PORT || "3000").trim() || "3000";
+  return `http://127.0.0.1:${port}${pathname}`;
+}
+
+async function fetchSelfApi(req: NextRequest, pathname: string): Promise<Response | null> {
+  const headers = { cookie: req.headers.get("cookie") || "" };
   try {
-    const res = await fetch(new URL("/api/auth/me", req.url), {
+    return await fetch(getInternalLoopbackUrl(pathname), {
       method: "GET",
-      headers: { cookie: req.headers.get("cookie") || "" },
+      headers,
       cache: "no-store",
     });
-    return res.ok;
   } catch {
-    return false;
+    try {
+      return await fetch(new URL(pathname, req.url), {
+        method: "GET",
+        headers,
+        cache: "no-store",
+      });
+    } catch {
+      return null;
+    }
   }
+}
+
+async function defaultVerifyAuthSession(req: NextRequest): Promise<boolean> {
+  const res = await fetchSelfApi(req, "/api/auth/me");
+  return Boolean(res && res.ok);
 }
 
 async function defaultVerifyLocalSession(req: NextRequest): Promise<boolean> {
@@ -99,12 +117,8 @@ async function defaultVerifyLocalSession(req: NextRequest): Promise<boolean> {
   const raw = req.cookies.get(LOCAL_SELLER_COOKIE)?.value;
   if (!raw) return false;
   try {
-    const res = await fetch(new URL("/api/local/session", req.url), {
-      method: "GET",
-      headers: { cookie: req.headers.get("cookie") || "" },
-      cache: "no-store",
-    });
-    if (!res.ok) return false;
+    const res = await fetchSelfApi(req, "/api/local/session");
+    if (!res || !res.ok) return false;
     const data = (await res.json()) as { seller_active?: boolean; ok?: boolean };
     return Boolean(data.seller_active);
   } catch {
