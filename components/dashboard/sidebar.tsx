@@ -86,15 +86,15 @@ export function DashboardSidebar() {
         { href: "/store/public-settings", label: "Hiển thị công khai", icon: Eye },
         { href: "/settings/billing", label: "Gói Dịch Vụ & Hạn Mức", icon: CreditCard },
         { href: "/settings/security", label: "Tài khoản & Passkey", icon: KeyRound },
-        { href: "/settings", label: isPersonal ? "Cài đặt & Chuyển đổi" : "Thiết lập Tổ chức", icon: Settings },
+        { href: "/settings", label: isPersonal ? "Cài đặt & Chuyển đổi" : "Thiết lập Tổ chức", icon: Settings, exact: true },
       ],
     },
   ];
 
   const isActive = (href: string, exact: boolean = false) => {
     if (exact) return pathname === href;
-    if (href === "/store-settings" && (pathname === "/store-settings" || pathname.startsWith("/store"))) return true;
-    return pathname.startsWith(href);
+    if (href === "/store-settings") return pathname === "/store-settings" || pathname === "/store";
+    return pathname === href || pathname.startsWith(`${href}/`);
   };
 
   return (
@@ -222,15 +222,15 @@ export function MobileDashboardDrawer({
       title: "HỆ THỐNG",
       items: [
         { href: "/settings/security", label: "Tài khoản & Passkey", icon: KeyRound },
-        { href: "/settings", label: isPersonal ? "Cài đặt & Chuyển đổi" : "Thiết lập Doanh nghiệp", icon: Settings },
+        { href: "/settings", label: isPersonal ? "Cài đặt & Chuyển đổi" : "Thiết lập Doanh nghiệp", icon: Settings, exact: true },
       ],
     },
   ];
 
   const isActive = (href: string, exact: boolean = false) => {
     if (exact) return pathname === href;
-    if (href === "/store-settings" && (pathname === "/store-settings" || pathname.startsWith("/store"))) return true;
-    return pathname.startsWith(href);
+    if (href === "/store-settings") return pathname === "/store-settings" || pathname === "/store";
+    return pathname === href || pathname.startsWith(`${href}/`);
   };
 
   return (
