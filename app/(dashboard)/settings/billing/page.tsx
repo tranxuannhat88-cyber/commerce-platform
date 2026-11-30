@@ -536,7 +536,7 @@ export default function BillingDashboardPage() {
                   className="text-blue-600 font-bold hover:underline cursor-pointer flex items-center gap-1"
                 >
                   <Plus className="w-3 h-3" />
-                  <span>+1 Store (79k/th • từ STARTER)</span>
+                  <span>+1 Store (79k/th)</span>
                 </button>
               </div>
             </div>
@@ -561,7 +561,7 @@ export default function BillingDashboardPage() {
               onClick={() => handleBuyAddon(BILLING_ADDONS[0])}
               className="px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 font-bold text-xs hover:bg-blue-100 cursor-pointer"
             >
-              + Mua thêm Add-on giao dịch (từ FREE)
+              + Mua thêm Add-on giao dịch
             </button>
           )}
         </div>
