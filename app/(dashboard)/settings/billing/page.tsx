@@ -394,10 +394,10 @@ export default function BillingDashboardPage() {
               <button
                 type="button"
                 onClick={() => handleBuyAddon(BILLING_ADDONS[1])}
-                className="text-blue-600 font-bold hover:underline cursor-pointer flex items-center gap-1"
+                className="text-[#00A88F] dark:text-[#00D1C2] font-bold hover:underline cursor-pointer flex items-center gap-1"
               >
                 <Plus className="w-3 h-3" />
-                <span>+500 Giao dịch (99k)</span>
+                <span>500 Giao dịch (99.000đ)</span>
               </button>
             </div>
           </div>
@@ -436,10 +436,10 @@ export default function BillingDashboardPage() {
               <button
                 type="button"
                 onClick={() => handleBuyAddon(BILLING_ADDONS[5])}
-                className="text-blue-600 font-bold hover:underline cursor-pointer flex items-center gap-1"
+                className="text-[#00A88F] dark:text-[#00D1C2] font-bold hover:underline cursor-pointer flex items-center gap-1"
               >
                 <Plus className="w-3 h-3" />
-                <span>+500 Sản phẩm (49k/th)</span>
+                <span>500 Sản phẩm (49.000đ/Tháng)</span>
               </button>
             </div>
           </div>
@@ -482,10 +482,10 @@ export default function BillingDashboardPage() {
               <button
                 type="button"
                 onClick={() => handleBuyAddon(BILLING_ADDONS[9])}
-                className="text-blue-600 font-bold hover:underline cursor-pointer flex items-center gap-1"
+                className="text-[#00A88F] dark:text-[#00D1C2] font-bold hover:underline cursor-pointer flex items-center gap-1"
               >
                 <Plus className="w-3 h-3" />
-                <span>+10 GB Dung lượng (29k/th)</span>
+                <span>10 GB Dung lượng (29.000đ/Tháng)</span>
               </button>
             </div>
           </div>
@@ -525,18 +525,18 @@ export default function BillingDashboardPage() {
                 <button
                   type="button"
                   onClick={() => handleBuyAddon(BILLING_ADDONS.find((a) => a.code === "USER_1") || BILLING_ADDONS[13])}
-                  className="text-blue-600 font-bold hover:underline cursor-pointer flex items-center gap-1"
+                  className="text-[#00A88F] dark:text-[#00D1C2] font-bold hover:underline cursor-pointer flex items-center gap-1"
                 >
                   <Plus className="w-3 h-3" />
-                  <span>+1 Thành viên (39k/th)</span>
+                  <span>1 Thành viên (39.000đ/Tháng)</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleBuyAddon(BILLING_ADDONS.find((a) => a.code === "STORE_1") || BILLING_ADDONS[16])}
-                  className="text-blue-600 font-bold hover:underline cursor-pointer flex items-center gap-1"
+                  className="text-[#00A88F] dark:text-[#00D1C2] font-bold hover:underline cursor-pointer flex items-center gap-1"
                 >
                   <Plus className="w-3 h-3" />
-                  <span>+1 Store (79k/th)</span>
+                  <span>1 Cửa hàng (79.000đ/Tháng)</span>
                 </button>
               </div>
             </div>
