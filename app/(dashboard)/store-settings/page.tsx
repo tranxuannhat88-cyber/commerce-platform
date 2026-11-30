@@ -1,6 +1,7 @@
 "use client";
 
 import { DarkSelect } from "@/components/shared/dark-select";
+import { FieldErrorPopover, scrollAndFocusField } from "@/components/shared/field-error-popover";
 import { getSafeCurrentPosition } from "@/lib/client/safe-geolocation";
 
 import { useState, useEffect, useRef } from "react";
@@ -133,6 +134,18 @@ export default function StoreSettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const savingRef = useRef(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [fieldError, setFieldError] = useState<{
+    field: "storeName" | "slug";
+    message: string;
+    pulseKey: number;
+  } | null>(null);
+  const [slugCheck, setSlugCheck] = useState<{
+    status: "idle" | "checking" | "available" | "taken";
+    slug: string;
+    suggestions: string[];
+  }>({ status: "idle", slug: "", suggestions: [] });
+  const storeNameInputRef = useRef<HTMLInputElement | null>(null);
+  const slugInputRef = useRef<HTMLInputElement | null>(null);
   const lastHydratedStoreKeyRef = useRef<string>("");
   const [showQR, setShowQR] = useState(false);
 
@@ -185,15 +198,71 @@ export default function StoreSettingsPage() {
 
   const isSlugLocked = Boolean(store.slug && store.slug.trim());
 
+  const triggerFieldError = (field: "storeName" | "slug", message: string) => {
+    setActiveTab("INFO");
+    setFieldError((prev) => ({
+      field,
+      message,
+      pulseKey: (prev?.pulseKey || 0) + 1,
+    }));
+    window.requestAnimationFrame(() => {
+      const target = field === "storeName" ? storeNameInputRef.current : slugInputRef.current;
+      scrollAndFocusField(target);
+    });
+  };
+
+  useEffect(() => {
+    if (isSlugLocked) {
+      setSlugCheck({ status: "idle", slug: "", suggestions: [] });
+      return;
+    }
+    const clean = slugify(slug.trim());
+    if (!clean) {
+      setSlugCheck({ status: "idle", slug: "", suggestions: [] });
+      return;
+    }
+    const controller = new AbortController();
+    setSlugCheck((prev) => ({ status: "checking", slug: clean, suggestions: prev.slug === clean ? prev.suggestions : [] }));
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/sync/store?check_slug=${encodeURIComponent(clean)}&exclude_store_id=${encodeURIComponent(store.id || "")}`,
+          { cache: "no-store", signal: controller.signal }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        if (data?.available) {
+          setSlugCheck({ status: "available", slug: clean, suggestions: [] });
+        } else {
+          setSlugCheck({
+            status: "taken",
+            slug: clean,
+            suggestions: Array.isArray(data?.suggestions) ? data.suggestions : [],
+          });
+        }
+      } catch {
+        // ignore aborted or transient network errors
+      }
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [slug, isSlugLocked, store.id]);
+
   const handleStoreNameChange = (val: string) => {
     if (savingRef.current) return;
     setIsDirty(true);
     setSavedSuccess(false);
     setStoreName(val);
+    if (fieldError?.field === "storeName") setFieldError(null);
     if (!isSlugLocked) {
       const autoOldSlug = slugify(storeName);
       if (!slug || slug === autoOldSlug) {
         setSlug(slugify(val));
+        if (fieldError?.field === "slug") setFieldError(null);
       }
     }
   };
@@ -205,15 +274,33 @@ export default function StoreSettingsPage() {
     setIsDirty(true);
     setSavedSuccess(false);
     setSaveError(null);
+    setFieldError(null);
     setIsSaving(true);
 
     const trimmedName = storeName.trim();
     const cleanSlug = isSlugLocked ? store.slug.trim() : slugify(slug.trim());
-    if (!trimmedName || !cleanSlug) {
+    if (!trimmedName) {
       savingRef.current = false;
       setIsSaving(false);
       setSavedSuccess(false);
-      setSaveError("Vui lòng nhập đầy đủ Tên cửa hàng và Đường dẫn (slug) hợp lệ.");
+      triggerFieldError("storeName", "Vui lòng nhập Tên cửa hàng / thương hiệu của bạn.");
+      return;
+    }
+    if (!cleanSlug) {
+      savingRef.current = false;
+      setIsSaving(false);
+      setSavedSuccess(false);
+      triggerFieldError("slug", "Vui lòng nhập Đường dẫn trang cửa hàng hợp lệ.");
+      return;
+    }
+    if (!isSlugLocked && slugCheck.status === "taken" && slugCheck.slug === cleanSlug) {
+      savingRef.current = false;
+      setIsSaving(false);
+      setSavedSuccess(false);
+      triggerFieldError(
+        "slug",
+        `Địa chỉ /s/${cleanSlug} đã có cửa hàng khác dùng. Hãy chọn gợi ý bên dưới hoặc đổi tên khác.`
+      );
       return;
     }
 
@@ -271,7 +358,31 @@ export default function StoreSettingsPage() {
       setSavedSuccess(true);
     } catch (err) {
       setSavedSuccess(false);
-      setSaveError(err instanceof Error ? err.message : "Không thể lưu cấu hình cửa hàng lên máy chủ.");
+      const errMsg = err instanceof Error ? err.message : "Không thể lưu cấu hình cửa hàng lên máy chủ.";
+      const lower = errMsg.toLowerCase();
+      if (lower.includes("đường dẫn") || lower.includes("slug") || lower.includes("đã được sử dụng")) {
+        triggerFieldError("slug", errMsg);
+        if (!isSlugLocked && cleanSlug) {
+          fetch(`/api/sync/store?check_slug=${encodeURIComponent(cleanSlug)}&exclude_store_id=${encodeURIComponent(store.id || "")}`, {
+            cache: "no-store",
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (data && !data.available) {
+                setSlugCheck({
+                  status: "taken",
+                  slug: cleanSlug,
+                  suggestions: Array.isArray(data.suggestions) ? data.suggestions : [],
+                });
+              }
+            })
+            .catch(() => {});
+        }
+      } else if (lower.includes("tên cửa hàng") || lower.includes("store name")) {
+        triggerFieldError("storeName", errMsg);
+      } else {
+        setSaveError(errMsg);
+      }
     } finally {
       savingRef.current = false;
       setIsSaving(false);
@@ -548,7 +659,8 @@ export default function StoreSettingsPage() {
 
       {saveError && (
         <div role="alert" className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-bold flex items-center gap-2">
-          <span>Lỗi lưu cấu hình: {saveError}</span>
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{saveError}</span>
         </div>
       )}
 
@@ -628,7 +740,7 @@ export default function StoreSettingsPage() {
       </div>
 
       {/* FORM TABS: INFO, PAYMENT METHODS, PAYMENT ACCOUNTS, FULFILLMENT, POLICIES */}
-      <form onSubmit={handleSaveAll} onChangeCapture={() => { if (savingRef.current) return; setIsDirty(true); setSavedSuccess(false); }} className="space-y-6">
+      <form onSubmit={handleSaveAll} noValidate onChangeCapture={() => { if (savingRef.current) return; setIsDirty(true); setSavedSuccess(false); }} className="space-y-6">
         <fieldset disabled={isSaving} className="space-y-6 disabled:opacity-75">
         {/* TAB 1: STORE BASIC INFO */}
         {activeTab === "INFO" && (
@@ -680,20 +792,34 @@ export default function StoreSettingsPage() {
               </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                  <div>
+                  <div className="relative">
                     <label className="block font-bold text-neutral-700 dark:text-neutral-300 mb-1">
                       Tên cửa hàng / thương hiệu *
                     </label>
-                    <input
-                      type="text"
-                      required
-                      value={storeName}
-                      onChange={(e) => handleStoreNameChange(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-xs font-bold"
-                    />
+                    <div
+                      key={fieldError?.field === "storeName" ? `name-err-${fieldError.pulseKey}` : "name-ok"}
+                      className={`relative ${fieldError?.field === "storeName" ? "animate-field-shake" : ""}`}
+                    >
+                      <FieldErrorPopover
+                        message={fieldError?.field === "storeName" ? fieldError.message : null}
+                        onDismiss={() => setFieldError(null)}
+                      />
+                      <input
+                        ref={storeNameInputRef}
+                        type="text"
+                        required
+                        value={storeName}
+                        onChange={(e) => handleStoreNameChange(e.target.value)}
+                        className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-bold outline-none transition-all ${
+                          fieldError?.field === "storeName"
+                            ? "border-red-500 ring-2 ring-red-500/35 bg-red-50/40 dark:bg-red-950/20"
+                            : "border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 focus:border-[#00A88F] focus:ring-2 focus:ring-[#00A88F]/25"
+                        }`}
+                      />
+                    </div>
                   </div>
 
-                  <div>
+                  <div className="relative">
                     <div className="flex items-center justify-between mb-1">
                       <label className="block font-bold text-neutral-700 dark:text-neutral-300">
                         Đường dẫn trang cửa hàng *
@@ -705,31 +831,104 @@ export default function StoreSettingsPage() {
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center">
-                      <span className="px-3 py-2.5 bg-neutral-100 dark:bg-neutral-800 border border-r-0 border-neutral-200 dark:border-neutral-700 rounded-l-xl text-neutral-500 dark:text-neutral-400 font-mono text-[11px]">
-                        /s/
-                      </span>
-                      <input
-                        type="text"
-                        required
-                        readOnly={isSlugLocked}
-                        disabled={isSlugLocked}
-                        value={isSlugLocked ? store.slug : slug}
-                        onChange={(e) => {
-                          if (!isSlugLocked) setSlug(e.target.value);
-                        }}
-                        className={`w-full px-3.5 py-2.5 rounded-r-xl border border-neutral-200 dark:border-neutral-700 font-mono text-xs ${
-                          isSlugLocked
-                            ? "bg-neutral-100/80 dark:bg-neutral-800/50 text-neutral-500 dark:text-neutral-400 cursor-not-allowed select-all"
-                            : "bg-neutral-50 dark:bg-neutral-800"
-                        }`}
+                    <div
+                      key={fieldError?.field === "slug" ? `slug-err-${fieldError.pulseKey}` : "slug-ok"}
+                      className={`relative ${fieldError?.field === "slug" ? "animate-field-shake" : ""}`}
+                    >
+                      <FieldErrorPopover
+                        message={fieldError?.field === "slug" ? fieldError.message : null}
+                        onDismiss={() => setFieldError(null)}
                       />
+                      <div
+                        className={`flex items-center rounded-xl transition-all ${
+                          fieldError?.field === "slug" || (!isSlugLocked && slugCheck.status === "taken")
+                            ? "ring-2 ring-red-500/35"
+                            : !isSlugLocked && slugCheck.status === "available"
+                            ? "ring-2 ring-emerald-500/25"
+                            : ""
+                        }`}
+                      >
+                        <span
+                          className={`px-3 py-2.5 bg-neutral-100 dark:bg-neutral-800 border border-r-0 rounded-l-xl text-neutral-500 dark:text-neutral-400 font-mono text-[11px] ${
+                            fieldError?.field === "slug" || (!isSlugLocked && slugCheck.status === "taken")
+                              ? "border-red-500"
+                              : !isSlugLocked && slugCheck.status === "available"
+                              ? "border-emerald-500/60"
+                              : "border-neutral-200 dark:border-neutral-700"
+                          }`}
+                        >
+                          /s/
+                        </span>
+                        <input
+                          ref={slugInputRef}
+                          type="text"
+                          required
+                          readOnly={isSlugLocked}
+                          disabled={isSlugLocked}
+                          value={isSlugLocked ? store.slug : slug}
+                          onChange={(e) => {
+                            if (!isSlugLocked) {
+                              setSlug(e.target.value);
+                              if (fieldError?.field === "slug") setFieldError(null);
+                            }
+                          }}
+                          className={`w-full px-3.5 py-2.5 rounded-r-xl border font-mono text-xs outline-none transition-colors ${
+                            isSlugLocked
+                              ? "border-neutral-200 dark:border-neutral-700 bg-neutral-100/80 dark:bg-neutral-800/50 text-neutral-500 dark:text-neutral-400 cursor-not-allowed select-all"
+                              : fieldError?.field === "slug" || slugCheck.status === "taken"
+                              ? "border-red-500 bg-red-50/30 dark:bg-red-950/20"
+                              : slugCheck.status === "available"
+                              ? "border-emerald-500/60 bg-neutral-50 dark:bg-neutral-800"
+                              : "border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 focus:border-[#00A88F]"
+                          }`}
+                        />
+                      </div>
                     </div>
-                    <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
-                      {isSlugLocked
-                        ? "Đường dẫn đã được cố định sau lần tạo đầu tiên và không thể sửa để giữ ổn định mã QR & link đã chia sẻ."
-                        : "Đường dẫn này sẽ được cố định vĩnh viễn sau khi bạn lưu lần đầu."}
-                    </p>
+
+                    {isSlugLocked ? (
+                      <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
+                        Đường dẫn đã được cố định sau lần tạo đầu tiên và không thể sửa để giữ ổn định mã QR &amp; link đã chia sẻ.
+                      </p>
+                    ) : slugCheck.status === "checking" ? (
+                      <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1.5">
+                        Đang kiểm tra địa chỉ cửa hàng...
+                      </p>
+                    ) : slugCheck.status === "available" ? (
+                      <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mt-1.5 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Địa chỉ /s/{slugCheck.slug} có thể dùng (sẽ cố định sau khi lưu).</span>
+                      </p>
+                    ) : slugCheck.status === "taken" ? (
+                      <div className="mt-1.5 space-y-1.5">
+                        <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                          Địa chỉ /s/{slugCheck.slug} đã có cửa hàng khác dùng. Hãy nhập tên khác hoặc chọn nhanh:
+                        </p>
+                        {slugCheck.suggestions.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {slugCheck.suggestions.map((suggestion) => (
+                              <button
+                                key={suggestion}
+                                type="button"
+                                onClick={() => {
+                                  setSlug(suggestion);
+                                  setIsDirty(true);
+                                  setSavedSuccess(false);
+                                  setFieldError(null);
+                                  setSaveError(null);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-[#007C73] dark:text-[#00D1C2] hover:bg-teal-100 dark:hover:bg-teal-900/60 font-mono text-[11px] font-bold transition-colors cursor-pointer"
+                              >
+                                /s/{suggestion}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
+                        Đường dẫn này sẽ được cố định vĩnh viễn sau khi bạn lưu lần đầu.
+                      </p>
+                    )}
                   </div>
 
                   <div className="md:col-span-2">

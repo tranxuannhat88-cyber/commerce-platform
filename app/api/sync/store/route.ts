@@ -6,10 +6,60 @@ import { CommandError } from "@/lib/server/order-commands";
 import { syncStoreWithPaymentAccounts } from "@/lib/server/store-sync-commands";
 
 import { sanitizePublicPaymentAccounts } from "@/lib/server/public-storefront-serializer";
+import { slugify } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
+    const checkSlug = searchParams.get("check_slug");
+    if (checkSlug !== null) {
+      const seller = await authorizeApiActor(req, "seller");
+      if (!seller.ok) {
+        return NextResponse.json(
+          { success: false, code: seller.error },
+          { status: seller.status, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      const cleanSlug = slugify(checkSlug.trim());
+      const excludeStoreId = (searchParams.get("exclude_store_id") || "").trim();
+      if (!cleanSlug) {
+        return NextResponse.json(
+          { success: true, slug: "", available: false, suggestions: [] },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      const db = await ServerDbManager.getDbAsync();
+      const takenSet = new Set(
+        (db.stores || [])
+          .filter((s) => !excludeStoreId || s.id !== excludeStoreId)
+          .map((s) => (s.slug || "").toLowerCase())
+          .filter(Boolean)
+      );
+      const available = !takenSet.has(cleanSlug);
+      const suggestions: string[] = [];
+      if (!available) {
+        const candidates = [
+          `${cleanSlug}-2`,
+          `${cleanSlug}-vn`,
+          `${cleanSlug}-88`,
+          `${cleanSlug}-3`,
+          `${cleanSlug}-shop`,
+          `${cleanSlug}-store`,
+          `${cleanSlug}-${Math.floor(100 + Math.random() * 899)}`,
+        ];
+        for (const candidate of candidates) {
+          if (!takenSet.has(candidate) && !suggestions.includes(candidate)) {
+            suggestions.push(candidate);
+            if (suggestions.length >= 3) break;
+          }
+        }
+      }
+      return NextResponse.json(
+        { success: true, slug: cleanSlug, available, suggestions },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
     const slug = searchParams.get("slug");
 
     if (slug) {
