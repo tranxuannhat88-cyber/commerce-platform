@@ -133,7 +133,7 @@ export function ContextSwitcher({ className = "", isCompact = false }: ContextSw
 
         {/* Dropdown Menu */}
         {isOpen && (
-          <div className="absolute top-full left-0 mt-1.5 w-72 sm:w-80 bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-neutral-200 dark:border-neutral-800 p-2 z-50 animate-in fade-in zoom-in-95 space-y-2">
+          <div className="absolute top-full left-0 mt-1.5 w-72 sm:w-80 bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-neutral-200 dark:border-neutral-800 p-2 z-[60] animate-in fade-in zoom-in-95 space-y-2">
             <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-neutral-400">
               Chuyển Không Gian Làm Việc
             </div>
@@ -244,8 +244,8 @@ export function ContextSwitcher({ className = "", isCompact = false }: ContextSw
                 }}
                 className="w-full py-2 px-3 rounded-xl bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5 text-blue-600" />
-                <span>+ Tạo tổ chức mới</span>
+                <Plus className="w-3.5 h-3.5 text-[#00A88F]" />
+                <span>Tạo tổ chức mới</span>
               </button>
             </div>
           </div>

@@ -98,7 +98,7 @@ export function DashboardSidebar() {
   };
 
   return (
-    <aside className="hidden lg:flex w-64 border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex-col shrink-0 h-screen sticky top-0">
+    <aside className="hidden lg:flex w-64 border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex-col shrink-0 h-screen sticky top-0 z-40">
       {/* Brand Header */}
       <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
         <Link href="/" className="flex items-center gap-2.5">
