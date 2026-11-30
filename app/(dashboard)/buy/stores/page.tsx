@@ -436,7 +436,7 @@ export default function BuyerStoresPage() {
           <h2 className="text-base font-black text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
             <MapPin className="w-4 h-4 text-[#00A88F]" />
             <span>
-              Cửa hàng ở gần trong {SCAN_RADIUS_KM} km
+              Cửa hàng ở gần bạn
               {hasUserLocation ? ` (${nearbyStores.length})` : ""}
             </span>
           </h2>
