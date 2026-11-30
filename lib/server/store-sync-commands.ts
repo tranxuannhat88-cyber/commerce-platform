@@ -68,15 +68,19 @@ export function syncStoreWithPaymentAccounts(
 
     const trimmedName = String(store.store_name || "").trim();
     if (!trimmedName) {
-      throw new CommandError("INVALID_STORE_NAME", "Store name cannot be empty.", 400);
+      throw new CommandError("INVALID_STORE_NAME", "Tên cửa hàng không được để trống.", 400);
     }
     const normalizedSlug = slugify(String(store.slug ?? ""));
     if (!normalizedSlug) {
-      throw new CommandError("INVALID_STORE_SLUG", "Store slug cannot be empty.", 400);
+      throw new CommandError("INVALID_STORE_SLUG", "Đường dẫn trang cửa hàng (/s/...) không được để trống.", 400);
     }
     const slugConflict = db.stores.some((row) => (row.slug || "").toLowerCase() === normalizedSlug);
     if (slugConflict) {
-      throw new CommandError("STORE_SLUG_CONFLICT", "Store slug is already in use.", 409);
+      throw new CommandError(
+        "STORE_SLUG_CONFLICT",
+        `Đường dẫn trang cửa hàng (/s/${normalizedSlug}) đã được sử dụng. Vui lòng nhập đường dẫn khác.`,
+        409
+      );
     }
 
     const newStoreId =
@@ -105,10 +109,10 @@ export function syncStoreWithPaymentAccounts(
   } else {
     existing = db.stores[index];
     if (existing.owner_actor_id !== actor.actor_id && existing.organization_id !== actor.actor_id) {
-      throw new CommandError("STORE_FORBIDDEN", "Store is outside this seller session.", 403);
+      throw new CommandError("STORE_FORBIDDEN", "Bạn không có quyền chỉnh sửa cửa hàng này.", 403);
     }
     if (store.store_name !== undefined && !String(store.store_name).trim()) {
-      throw new CommandError("INVALID_STORE_NAME", "Store name cannot be empty.", 400);
+      throw new CommandError("INVALID_STORE_NAME", "Tên cửa hàng không được để trống.", 400);
     }
     if (typeof store.active_template_id === "string" && store.active_template_id) {
       validateStoreTemplateAssignment(db as any, actor, existing, store.active_template_id);
@@ -119,13 +123,17 @@ export function syncStoreWithPaymentAccounts(
   if (store.slug !== undefined) {
     const normalizedSlug = slugify(String(store.slug));
     if (!normalizedSlug) {
-      throw new CommandError("INVALID_STORE_SLUG", "Store slug cannot be empty.", 400);
+      throw new CommandError("INVALID_STORE_SLUG", "Đường dẫn trang cửa hàng (/s/...) không được để trống.", 400);
     }
     const slugConflict = db.stores.some(
       (row) => row.id !== existing.id && (row.slug || "").toLowerCase() === normalizedSlug
     );
     if (slugConflict) {
-      throw new CommandError("STORE_SLUG_CONFLICT", "Store slug is already in use.", 409);
+      throw new CommandError(
+        "STORE_SLUG_CONFLICT",
+        `Đường dẫn trang cửa hàng (/s/${normalizedSlug}) đã được sử dụng. Vui lòng nhập đường dẫn khác.`,
+        409
+      );
     }
     resolvedSlug = normalizedSlug;
   }
