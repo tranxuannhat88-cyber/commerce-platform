@@ -240,8 +240,14 @@ export function PublicStoreHero({
       </div>
 
       {/* 2. STORE IDENTITY DETAILS */}
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 pb-6 pt-0 relative">
-        <div className="flex flex-col sm:flex-row items-start sm:items-end justify-between gap-4 -mt-10 sm:-mt-14 mb-4">
+      <div className={`max-w-6xl mx-auto ${previewDevice === "MOBILE" ? "px-3 pb-5" : "px-4 sm:px-6 pb-6"} pt-0 relative`}>
+        <div
+          className={`flex ${
+            previewDevice === "MOBILE"
+              ? "flex-col items-start gap-3 -mt-10 mb-3"
+              : "flex-col sm:flex-row items-start sm:items-end justify-between gap-4 -mt-10 sm:-mt-14 mb-4"
+          }`}
+        >
           {/* Avatar / Logo */}
           <div
             className={`relative w-20 h-20 sm:w-28 sm:h-28 rounded-2xl sm:rounded-3xl bg-white dark:bg-neutral-900 p-1.5 shadow-lg border-2 border-white dark:border-neutral-800 shrink-0 overflow-hidden flex items-center justify-center ${
@@ -275,7 +281,7 @@ export function PublicStoreHero({
           </div>
 
           {/* Quick CTA Actions */}
-          <div className="flex items-center gap-2 w-full sm:w-auto pt-1 sm:pt-0">
+          <div className={`flex items-center gap-2 ${previewDevice === "MOBILE" ? "w-full pt-1" : "w-full sm:w-auto pt-1 sm:pt-0"}`}>
             {phone ? (
               <a
                 href={`tel:${phone}`}

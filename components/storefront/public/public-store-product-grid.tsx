@@ -170,15 +170,15 @@ export function PublicStoreProductGrid({
               </div>
 
               {/* Action Button */}
-              <div className="p-3 sm:p-4 pt-0">
+              <div className={`${previewDevice === "MOBILE" ? "p-2.5" : "p-2.5 sm:p-3.5"} pt-0`}>
                 {matchingOffer ? (
-                  <div className="flex flex-col sm:flex-row gap-1.5">
+                  <div className="flex flex-col gap-1.5">
                     {onBuyNow ? (
                       <button
                         type="button"
                         onClick={() => onBuyNow(product, matchingOffer)}
                         style={{ backgroundColor: brandColor }}
-                        className="flex-1 py-2 px-2.5 rounded-xl text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-all hover:opacity-90 cursor-pointer shadow-2xs whitespace-nowrap"
+                        className="w-full py-2 px-2.5 rounded-xl text-white font-bold text-[11px] sm:text-xs leading-tight text-center flex items-center justify-center gap-1 transition-all hover:opacity-90 cursor-pointer shadow-2xs min-w-0"
                       >
                         <span>Mua ngay</span>
                       </button>
@@ -186,7 +186,7 @@ export function PublicStoreProductGrid({
                       <Link
                         href={`/${storeSlug}/o/${matchingOffer.slug}`}
                         style={{ backgroundColor: brandColor }}
-                        className="flex-1 py-2 px-2.5 rounded-xl text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-all hover:opacity-90 text-center shadow-2xs whitespace-nowrap"
+                        className="w-full py-2 px-2.5 rounded-xl text-white font-bold text-[11px] sm:text-xs leading-tight text-center flex items-center justify-center gap-1 transition-all hover:opacity-90 shadow-2xs min-w-0"
                       >
                         <span>Mua ngay</span>
                       </Link>
@@ -195,7 +195,7 @@ export function PublicStoreProductGrid({
                       <button
                         type="button"
                         onClick={() => onAddToCart(product)}
-                        className="flex-1 py-2 px-2.5 rounded-xl bg-neutral-100 hover:bg-[#E6F7F4] dark:bg-neutral-800 dark:hover:bg-teal-950/40 text-neutral-800 dark:text-neutral-200 hover:text-[#007C73] dark:hover:text-[#00D1C2] border border-neutral-200/80 dark:border-neutral-700 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap"
+                        className="w-full py-2 px-2 rounded-xl bg-neutral-100 hover:bg-[#E6F7F4] dark:bg-neutral-800 dark:hover:bg-teal-950/40 text-neutral-800 dark:text-neutral-200 hover:text-[#007C73] dark:hover:text-[#00D1C2] border border-neutral-200/80 dark:border-neutral-700 font-bold text-[11px] sm:text-xs leading-tight text-center flex items-center justify-center gap-1.5 transition-all cursor-pointer min-w-0"
                       >
                         <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
                         <span>Thêm vào giỏ hàng</span>

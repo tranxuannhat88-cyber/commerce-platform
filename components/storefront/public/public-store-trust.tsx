@@ -72,7 +72,11 @@ export function PublicStoreTrust({
         )}
 
         {/* Verification Status */}
-        <div className="p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-100 dark:border-neutral-800 col-span-2 sm:col-span-1">
+        <div
+          className={`p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-100 dark:border-neutral-800 ${
+            previewDevice === "MOBILE" ? "col-span-2" : "col-span-2 sm:col-span-1"
+          }`}
+        >
           <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-neutral-800 dark:text-neutral-200">
             {isVerified ? (
               <>
