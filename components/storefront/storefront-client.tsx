@@ -61,17 +61,15 @@ function StorefrontContent({ storeSlug: propStoreSlug }: StorefrontClientProps) 
     }
 
     setIsLoadingServer(true);
-    Promise.all([
-      fetch(`/api/sync/store?slug=${encodeURIComponent(storeSlug)}`).then((r) => (r.ok ? r.json() : null)),
-      fetch(`/api/sync/offers?store_slug=${encodeURIComponent(storeSlug)}`).then((r) => (r.ok ? r.json() : null)),
-    ])
-      .then(([storeRes, offersRes]) => {
-        if (!isMounted) return;
-        if (storeRes && storeRes.success && storeRes.store) {
-          setServerStore(storeRes.store);
+    fetch(`/api/storefront/store?slug=${encodeURIComponent(storeSlug)}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!isMounted || !data?.success) return;
+        if (data.store) {
+          setServerStore(data.store);
         }
-        if (offersRes && offersRes.success && offersRes.offers) {
-          setServerOffers(offersRes.offers);
+        if (Array.isArray(data.offers)) {
+          setServerOffers(data.offers);
         }
       })
       .catch((err) => {
@@ -167,7 +165,6 @@ function StorefrontContent({ storeSlug: propStoreSlug }: StorefrontClientProps) 
             updated_at: new Date().toISOString(),
           };
           addToCart(productOffer, undefined, 1);
-          setIsCartOpen(true);
         }}
       />
 
@@ -209,7 +206,7 @@ function StorefrontContent({ storeSlug: propStoreSlug }: StorefrontClientProps) 
 
 export function StorefrontClient({ storeSlug }: StorefrontClientProps) {
   return (
-    <CartProvider>
+    <CartProvider storeSlug={storeSlug}>
       <StorefrontContent storeSlug={storeSlug} />
     </CartProvider>
   );

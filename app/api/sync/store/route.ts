@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ServerDbManager } from "@/lib/server/db";
-import { Store, ActorPaymentAccount } from "@/types";
+import { authorizeApiActor } from "@/lib/server/api-auth";
+import { assertNoBillingPayloadTampering, BillingGuardError } from "@/lib/server/billing-guard";
+import { CommandError } from "@/lib/server/order-commands";
+import { syncStoreWithPaymentAccounts } from "@/lib/server/store-sync-commands";
+
+import { sanitizePublicPaymentAccounts } from "@/lib/server/public-storefront-serializer";
 
 export async function GET(req: NextRequest) {
   try {
@@ -8,16 +13,28 @@ export async function GET(req: NextRequest) {
     const slug = searchParams.get("slug");
 
     if (slug) {
-      const store = ServerDbManager.getStoreBySlug(slug);
+      const db = await ServerDbManager.getPublicStoreDbAsync(slug);
+      const cleanSlug = slug.trim().toLowerCase();
+      const store = db.stores.find((s) => s.slug?.toLowerCase() === cleanSlug || s.id === slug) || null;
       if (!store) {
         return NextResponse.json({ success: false, error: "Store not found" }, { status: 404 });
       }
-      const paymentAccounts = ServerDbManager.getPaymentAccounts(store.owner_actor_id || store.id);
-      const sellerProfile = ServerDbManager.getSellerProfile(store.id || store.owner_actor_id);
+      const seller = await authorizeApiActor(req, "seller");
+      const ownsStore =
+        seller.ok &&
+        (seller.actor_id === store.owner_actor_id || seller.actor_id === store.organization_id);
+      const actorId = store.owner_actor_id || store.id;
+      const paymentAccounts = ownsStore
+        ? (db.paymentAccounts || []).filter((pa) => pa.actor_id === actorId || pa.actor_id === store.organization_id)
+        : sanitizePublicPaymentAccounts(db.paymentAccounts || [], store);
+      const sellerProfile = db.sellerProfiles?.[store.id || store.owner_actor_id] || null;
       return NextResponse.json({ success: true, store, sellerProfile, paymentAccounts });
     }
 
-    const db = ServerDbManager.getDb();
+    const seller = await authorizeApiActor(req, "seller");
+    const db = seller.ok
+      ? await ServerDbManager.getScopedDbAsync(seller.actor_id)
+      : await ServerDbManager.getDbAsync();
     return NextResponse.json({ success: true, stores: db.stores });
   } catch (err: unknown) {
     console.error("GET /api/sync/store error:", err);
@@ -26,27 +43,34 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const actor = await authorizeApiActor(req, "seller");
+  if (!actor.ok) return NextResponse.json({ success: false, code: actor.error }, { status: actor.status, headers: { "Cache-Control": "no-store" } });
+  let body: any;
+  try { body = await req.json(); } catch { return NextResponse.json({ success: false, code: "INVALID_JSON" }, { status: 400 }); }
   try {
-    const body = await req.json();
-    const { store, paymentAccounts, sellerProfile } = body;
-
-    let savedStore: Store | null = null;
-    if (store) {
-      savedStore = ServerDbManager.upsertStore(store as Store, sellerProfile);
+    if (body && typeof body === "object") {
+      assertNoBillingPayloadTampering(body as Record<string, unknown>, actor.user?.platform_role === "PLATFORM_ADMIN");
     }
-
-    if (Array.isArray(paymentAccounts) && paymentAccounts.length > 0) {
-      ServerDbManager.upsertPaymentAccounts(paymentAccounts);
-    }
-
+    if (!body?.store || typeof body.store.id !== "string") return NextResponse.json({ success: false, code: "INVALID_STORE" }, { status: 400 });
+    const { result, revision } = await ServerDbManager.runStoreSyncTransactionAsync(actor.actor_id, (db) =>
+      syncStoreWithPaymentAccounts(db as any, actor, body)
+    );
     return NextResponse.json({
       success: true,
-      store: savedStore,
-      sellerProfile: ServerDbManager.getSellerProfile(store?.id || store?.owner_actor_id),
-      paymentAccounts: ServerDbManager.getPaymentAccounts(store?.owner_actor_id || store?.id),
+      revision,
+      ...result,
     });
   } catch (err: unknown) {
-    console.error("POST /api/sync/store error:", err);
-    return NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 });
+    if (err instanceof BillingGuardError) return NextResponse.json({ success: false, code: err.code, error: err.message }, { status: err.status, headers: { "Cache-Control": "no-store" } });
+    if (err instanceof CommandError) return NextResponse.json({ success: false, code: err.code, error: err.message }, { status: err.status, headers: { "Cache-Control": "no-store" } });
+    console.error("POST /api/sync/store transaction failed", err);
+    return NextResponse.json(
+      {
+        success: false,
+        code: "STORAGE_OR_SERVER_ERROR",
+        error: "Không thể lưu dữ liệu lên máy chủ (lỗi kết nối cơ sở dữ liệu). Vui lòng thử lại.",
+      },
+      { status: 500 }
+    );
   }
 }

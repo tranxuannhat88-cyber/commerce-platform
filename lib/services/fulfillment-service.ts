@@ -1,4 +1,4 @@
-import {
+import type {
   Store,
   Offer,
   FulfillmentMethodType,
@@ -8,6 +8,17 @@ import {
   OrderFulfillmentSnapshot,
   ShippingZone,
 } from "@/types";
+
+export function isFreeShippingThresholdEnabled(opts: {
+  enable_free_threshold?: boolean;
+  fee_rule_type?: string;
+  free_shipping_threshold?: number;
+}): boolean {
+  const threshold = opts.free_shipping_threshold ?? 0;
+  if (opts.enable_free_threshold === false) return false;
+  if (opts.enable_free_threshold === true) return threshold > 0;
+  return opts.fee_rule_type === "FREE_THRESHOLD" && threshold > 0;
+}
 
 export const DEFAULT_STORE_FULFILLMENT_SETTINGS: StoreFulfillmentSettings = {
   store_id: "default-store",
@@ -143,6 +154,16 @@ export class FulfillmentService {
       ? offer.fulfillment_override.free_shipping_threshold
       : storeSettings.free_shipping_threshold;
 
+    const enableFreeThreshold = isOverride && offer?.fulfillment_override?.enable_free_threshold !== undefined
+      ? offer.fulfillment_override.enable_free_threshold
+      : storeSettings.enable_free_threshold;
+
+    const freeThresholdActive = isFreeShippingThresholdEnabled({
+      enable_free_threshold: enableFreeThreshold,
+      fee_rule_type: feeRuleType,
+      free_shipping_threshold: freeThreshold,
+    });
+
     // 3. Map methods with calculated fees
     const methods = activeMethods.map((type) => {
       let name = "Giao hàng tiêu chuẩn";
@@ -194,7 +215,7 @@ export class FulfillmentService {
           // Fee rule resolution
           if (feeRuleType === "FREE") {
             calculatedFee = 0;
-          } else if (feeRuleType === "FREE_THRESHOLD" || freeThreshold) {
+          } else if (freeThresholdActive) {
             if (freeThreshold && subtotal >= freeThreshold) {
               calculatedFee = 0;
             } else {
@@ -260,9 +281,23 @@ export class FulfillmentService {
     const res = this.getEffectiveFulfillmentMethods(store, offer, subtotal, province);
     const chosen = res.methods.find((m) => m.type === methodType) || res.methods[0];
 
-    const feeRuleType: ShippingFeeRuleType = offer?.fulfillment_override?.mode === 'OFFER_OVERRIDE' && offer.fulfillment_override.fee_rule_type
+    const isOverride = offer?.fulfillment_override?.mode === 'OFFER_OVERRIDE';
+    const storeSettings = this.getStoreFulfillmentSettings(store);
+    const baseRule: ShippingFeeRuleType = isOverride && offer?.fulfillment_override?.fee_rule_type
       ? offer.fulfillment_override.fee_rule_type
-      : store.advanced_fulfillment_settings?.fee_rule_type || "FIXED";
+      : storeSettings.fee_rule_type || "FIXED";
+    const enableFreeThreshold = isOverride && offer?.fulfillment_override?.enable_free_threshold !== undefined
+      ? offer.fulfillment_override.enable_free_threshold
+      : storeSettings.enable_free_threshold;
+    const freeThreshold = isOverride && offer?.fulfillment_override?.free_shipping_threshold !== undefined
+      ? offer.fulfillment_override.free_shipping_threshold
+      : storeSettings.free_shipping_threshold;
+    const feeRuleType: ShippingFeeRuleType =
+      baseRule === "FREE" || baseRule === "QUOTE_LATER" || baseRule === "ZONE"
+        ? baseRule
+        : isFreeShippingThresholdEnabled({ enable_free_threshold: enableFreeThreshold, fee_rule_type: baseRule, free_shipping_threshold: freeThreshold })
+        ? "FREE_THRESHOLD"
+        : "FIXED";
 
     return {
       method_type: chosen.type,

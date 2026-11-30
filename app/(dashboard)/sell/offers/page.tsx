@@ -1,6 +1,17 @@
 "use client";
 
+import { DarkSelect } from "@/components/shared/dark-select";
+
 import { useState, useEffect, useMemo, Suspense } from "react";
+import {
+  addCatalogItemAttachment,
+  addCatalogItemGalleryPhotos,
+  addCatalogItemVariantRow,
+  removeCatalogItemAttachment,
+  removeCatalogItemGalleryPhoto,
+  removeCatalogItemVariantRow,
+  updateCatalogItemVariantField,
+} from "@/lib/offers/catalog-item-mutations";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -40,6 +51,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
+import { formatSellerErrorMessage } from "@/lib/client/seller-error-messages";
 import { formatVND, slugify, formatThousands, parseThousands, compressImageFile } from "@/lib/utils";
 import { CopyButton } from "@/components/shared/copy-button";
 import { QRModal, BankInfo } from "@/components/shared/qr-modal";
@@ -203,6 +215,7 @@ export function resolveStoreFulfillmentInfo(store: Store) {
 
 export interface FormVariantState {
   id: string;
+  product_variant_id?: string;
   name: string;
   price: string;
   compare_price: string;
@@ -210,9 +223,13 @@ export interface FormVariantState {
 
 export interface FormItemState {
   id: string;
+  offer_type: OfferType;
+  product_id?: string;
+  bundle_quantity: string;
   name: string;
   price: string;
   compare_price: string;
+  cost_price: string;
   unit: string;
   category: string;
   description: string;
@@ -230,9 +247,12 @@ export interface FormItemState {
 
 const createDefaultItem = (index: number = 0): FormItemState => ({
   id: `item-${Date.now()}-${index}`,
+  offer_type: "PRODUCT",
+  bundle_quantity: "1",
   name: "",
   price: "",
   compare_price: "",
+  cost_price: "",
   unit: "cái",
   category: "Chung",
   description: "",
@@ -260,7 +280,6 @@ function OffersContent() {
     addProduct,
     updateProduct,
     deleteProduct,
-    syncProductsFromOfferItems,
     paymentAccounts,
     addPaymentAccount,
     updatePaymentAccount,
@@ -306,6 +325,13 @@ function OffersContent() {
   const [enableCustomCover, setEnableCustomCover] = useState(false);
   const [customCoverImage, setCustomCoverImage] = useState("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [comboDiscountMode, setComboDiscountMode] = useState<"NONE" | "PERCENT" | "FIXED_PRICE">("NONE");
+  const [comboDiscountPercent, setComboDiscountPercent] = useState<string>("");
+  const [comboFinalPrice, setComboFinalPrice] = useState<string>("");
+  const [offerFormError, setOfferFormError] = useState<string | null>(null);
+  const [productFormError, setProductFormError] = useState<string | null>(null);
+  const [isSubmittingOffer, setIsSubmittingOffer] = useState(false);
+  const [bankModalError, setBankModalError] = useState<string | null>(null);
 
   // Dynamic available categories from products, offers, and store defaults
   const availableCategories = useMemo(() => {
@@ -393,6 +419,7 @@ function OffersContent() {
 
   // Bank Account Modal Handlers
   const handleOpenManageBankAccounts = (accToEdit?: ActorPaymentAccount) => {
+    setBankModalError(null);
     if (accToEdit) {
       setIsEditingBankAcc(true);
       setEditingBankAccId(accToEdit.id);
@@ -422,6 +449,7 @@ function OffersContent() {
   };
 
   const handleStartAddNewBankAccount = () => {
+    setBankModalError(null);
     setIsEditingBankAcc(true);
     setEditingBankAccId(null);
     setBankAccBin("970422");
@@ -433,10 +461,11 @@ function OffersContent() {
     setBankAccIsDefault(paymentAccounts.length === 0);
   };
 
-  const handleSaveBankAccountForm = (e: React.FormEvent) => {
+  const handleSaveBankAccountForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    setBankModalError(null);
     if (!bankAccNumber.trim() || !bankAccHolder.trim()) {
-      alert("Vui lòng nhập đầy đủ Số tài khoản và Tên chủ tài khoản");
+      setBankModalError("Vui lòng nhập đầy đủ Số tài khoản và Tên chủ tài khoản.");
       return;
     }
 
@@ -444,66 +473,64 @@ function OffersContent() {
     const shortName = bankAccShortName || bankObj?.shortName || "Ngân hàng";
     const fullName = bankAccName || bankObj?.name || shortName;
 
-    if (editingBankAccId) {
-      updatePaymentAccount(editingBankAccId, {
-        bank_bin: bankAccBin,
-        bank_name: fullName,
-        bank_short_name: shortName,
-        account_number: bankAccNumber.trim(),
-        account_name: bankAccHolder.trim().toUpperCase(),
-        qr_image_url: bankAccQrImage.trim() || undefined,
-        is_default: bankAccIsDefault,
-      });
-      if (bankAccIsDefault) {
-        setDefaultPaymentAccount(editingBankAccId);
-      }
-      setToastMessage("✓ Đã cập nhật tài khoản ngân hàng thành công!");
-    } else {
-      const created = addPaymentAccount({
-        actor_id: store.owner_actor_id || "personal_actor",
-        actor_type: store.owner_actor_type || "PERSONAL",
-        bank_bin: bankAccBin,
-        bank_name: fullName,
-        bank_short_name: shortName,
-        account_number: bankAccNumber.trim(),
-        account_name: bankAccHolder.trim().toUpperCase(),
-        qr_image_url: bankAccQrImage.trim() || undefined,
-        is_default: bankAccIsDefault || paymentAccounts.length === 0,
-        verification_status: "VERIFIED",
-      });
-      if (bankAccIsDefault) {
-        setDefaultPaymentAccount(created.id);
-      }
-      setToastMessage("✓ Đã thêm tài khoản nhận tiền mới thành công!");
-    }
-
-    setTimeout(() => setToastMessage(null), 3000);
-    setIsEditingBankAcc(false);
-    setEditingBankAccId(null);
-  };
-
-  const handleDeleteBankAcc = (id: string) => {
-    if (confirm("Bạn có chắc chắn muốn xóa tài khoản ngân hàng này?")) {
-      deletePaymentAccount(id);
-      setToastMessage("✓ Đã xóa tài khoản ngân hàng");
-      setTimeout(() => setToastMessage(null), 2500);
-    }
-  };
-
-  const handleSetDefaultBankAcc = (id: string) => {
-    setDefaultPaymentAccount(id);
-    setToastMessage("✓ Đã đặt làm tài khoản nhận tiền mặc định");
-    setTimeout(() => setToastMessage(null), 2500);
-  };
-
-  const handleCustomQrUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 600, 0.7);
-      setBankAccQrImage(compressed);
+      if (editingBankAccId) {
+        await updatePaymentAccount(editingBankAccId, {
+          bank_bin: bankAccBin,
+          bank_name: fullName,
+          bank_short_name: shortName,
+          account_number: bankAccNumber.trim(),
+          account_name: bankAccHolder.trim().toUpperCase(),
+          qr_image_url: bankAccQrImage.trim() || undefined,
+          is_default: bankAccIsDefault,
+        });
+        setToastMessage("✓ Đã cập nhật tài khoản ngân hàng thành công!");
+      } else {
+        await addPaymentAccount({
+          actor_id: store.organization_id || store.owner_actor_id || "personal_actor",
+          actor_type: store.organization_id ? "ORGANIZATION" : (store.owner_actor_type || "PERSONAL"),
+          bank_bin: bankAccBin,
+          bank_name: fullName,
+          bank_short_name: shortName,
+          account_number: bankAccNumber.trim(),
+          account_name: bankAccHolder.trim().toUpperCase(),
+          qr_image_url: bankAccQrImage.trim() || undefined,
+          is_default: bankAccIsDefault || paymentAccounts.length === 0,
+          verification_status: "UNVERIFIED",
+        });
+        setToastMessage("✓ Đã thêm tài khoản nhận tiền mới thành công!");
+      }
+
+      setTimeout(() => setToastMessage(null), 3000);
+      setBankModalError(null);
+      setIsEditingBankAcc(false);
+      setEditingBankAccId(null);
     } catch (err) {
-      console.error(err);
+      setBankModalError(formatSellerErrorMessage(err, "Không thể lưu tài khoản ngân hàng."));
+    }
+  };
+
+  const handleDeleteBankAcc = async (id: string) => {
+    if (confirm("Bạn có chắc chắn muốn xóa tài khoản ngân hàng này?")) {
+      setBankModalError(null);
+      try {
+        await deletePaymentAccount(id);
+        setToastMessage("✓ Đã xóa tài khoản ngân hàng");
+        setTimeout(() => setToastMessage(null), 2500);
+      } catch (err) {
+        setBankModalError(formatSellerErrorMessage(err, "Không thể xóa tài khoản ngân hàng."));
+      }
+    }
+  };
+
+  const handleSetDefaultBankAcc = async (id: string) => {
+    setBankModalError(null);
+    try {
+      await setDefaultPaymentAccount(id);
+      setToastMessage("✓ Đã đặt làm tài khoản nhận tiền mặc định");
+      setTimeout(() => setToastMessage(null), 2500);
+    } catch (err) {
+      setBankModalError(formatSellerErrorMessage(err, "Không thể đặt làm tài khoản mặc định."));
     }
   };
 
@@ -513,11 +540,15 @@ function OffersContent() {
   const handleSelectProductsFromLibrary = () => {
     if (selectedLibraryProductIds.length === 0) return;
     const chosen = products.filter((p) => selectedLibraryProductIds.includes(p.id));
-    const newRows: FormItemState[] = chosen.map((p, idx) => ({
+      const newRows: FormItemState[] = chosen.map((p, idx) => ({
       id: `item-${Date.now()}-${p.id}-${idx}`,
+      offer_type: "PRODUCT",
+      product_id: p.id,
+      bundle_quantity: "1",
       name: p.name,
       price: formatThousands(p.price),
       compare_price: p.compare_at_price ? formatThousands(p.compare_at_price) : "",
+      cost_price: p.cost_price !== undefined ? formatThousands(p.cost_price) : "",
       unit: p.unit || "cái",
       category: p.category || "Chung",
       description: p.description || "",
@@ -526,6 +557,7 @@ function OffersContent() {
       variants: p.variants && p.variants.length > 0
         ? p.variants.map((v) => ({
             id: v.id,
+            product_variant_id: v.id,
             name: v.name,
             price: formatThousands(v.price),
             compare_price: v.compare_at_price ? formatThousands(v.compare_at_price) : "",
@@ -551,9 +583,13 @@ function OffersContent() {
       setEditingLibraryProduct(prod);
       setLibProdItem({
         id: prod.id,
+        offer_type: "PRODUCT",
+        product_id: prod.id,
+        bundle_quantity: "1",
         name: prod.name,
         price: formatThousands(prod.price),
         compare_price: prod.compare_at_price ? formatThousands(prod.compare_at_price) : "",
+        cost_price: prod.cost_price !== undefined ? formatThousands(prod.cost_price) : "",
         unit: prod.unit || "cái",
         category: prod.category || "Chung",
         description: prod.description || "",
@@ -576,11 +612,12 @@ function OffersContent() {
       setEditingLibraryProduct(null);
       setLibProdItem(createDefaultItem());
     }
+    setProductFormError(null);
     setIsCreateProductModalOpen(true);
   };
 
   const handleUpdateLibProdField = (field: keyof FormItemState, value: any) => {
-    const finalVal = (field === "price" || field === "compare_price") ? formatThousands(value) : value;
+    const finalVal = (field === "price" || field === "compare_price" || field === "cost_price") ? formatThousands(value) : value;
     setLibProdItem((prev) => ({ ...prev, [field]: finalVal }));
   };
 
@@ -708,19 +745,22 @@ function OffersContent() {
     });
   };
 
-  const handleSaveProductInLibrary = (e: React.FormEvent) => {
+  const handleSaveProductInLibrary = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!libProdItem.name.trim()) return;
 
     const parsedPrice = parseThousands(libProdItem.price) || 0;
     const parsedCompare = libProdItem.compare_price ? parseThousands(libProdItem.compare_price) : undefined;
+    const parsedCost = libProdItem.cost_price.trim() ? parseThousands(libProdItem.cost_price) : undefined;
     const hasVariants = libProdItem.enable_variants && libProdItem.variants.length > 0;
     const itemVariants: OfferVariant[] = hasVariants
       ? libProdItem.variants.map((v) => ({
           id: v.id,
+          product_variant_id: editingLibraryProduct ? v.id : undefined,
           name: v.name.trim() || "Phiên bản",
           price: parseThousands(v.price) || parsedPrice,
           compare_at_price: v.compare_price ? parseThousands(v.compare_price) : undefined,
+          cost_price: parsedCost,
           created_at: new Date().toISOString(),
         }))
       : [];
@@ -731,7 +771,7 @@ function OffersContent() {
       name: libProdItem.name.trim(),
       price: parsedPrice,
       compare_at_price: parsedCompare,
-      cost_price: parsedPrice * 0.5,
+      cost_price: parsedCost,
       unit: libProdItem.unit.trim() || "cái",
       category: libProdItem.category.trim() || "Chung",
       description: libProdItem.description.trim(),
@@ -742,15 +782,20 @@ function OffersContent() {
       is_available: true,
     };
 
-    if (editingLibraryProduct) {
-      updateProduct(editingLibraryProduct.id, productPayload);
-      setToastMessage(`Đã cập nhật sản phẩm "${libProdItem.name}" trong Thư viện!`);
-    } else {
-      addProduct(productPayload);
-      setToastMessage(`Đã thêm sản phẩm "${libProdItem.name}" vào Thư viện thành công!`);
+    setProductFormError(null);
+    try {
+      if (editingLibraryProduct) {
+        await updateProduct(editingLibraryProduct.id, productPayload);
+        setToastMessage(`Đã cập nhật sản phẩm "${libProdItem.name}" trong Thư viện!`);
+      } else {
+        await addProduct(productPayload);
+        setToastMessage(`Đã thêm sản phẩm "${libProdItem.name}" vào Thư viện thành công!`);
+      }
+      setTimeout(() => setToastMessage(null), 3000);
+      setIsCreateProductModalOpen(false);
+    } catch (err) {
+      setProductFormError(formatSellerErrorMessage(err, "Không thể lưu sản phẩm vào Thư viện."));
     }
-    setTimeout(() => setToastMessage(null), 3000);
-    setIsCreateProductModalOpen(false);
   };
 
   const handleCreateOfferFromProduct = (prod: Product) => {
@@ -762,9 +807,13 @@ function OffersContent() {
     setCatalogItemsList([
       {
         id: `item-${Date.now()}`,
+        offer_type: "PRODUCT",
+        product_id: prod.id,
+        bundle_quantity: "1",
         name: prod.name,
         price: formatThousands(prod.price),
         compare_price: prod.compare_at_price ? formatThousands(prod.compare_at_price) : "",
+        cost_price: prod.cost_price !== undefined ? formatThousands(prod.cost_price) : "",
         unit: prod.unit || "cái",
         category: prod.category || "Chung",
         description: prod.description || "",
@@ -773,6 +822,7 @@ function OffersContent() {
         variants: prod.variants && prod.variants.length > 0
           ? prod.variants.map((v) => ({
               id: v.id,
+              product_variant_id: v.id,
               name: v.name,
               price: formatThousands(v.price),
               compare_price: v.compare_at_price ? formatThousands(v.compare_at_price) : "",
@@ -801,7 +851,7 @@ function OffersContent() {
 
   const handleUpdateCatalogItemField = (index: number, field: keyof FormItemState, value: any) => {
     const updated = [...catalogItemsList];
-    const finalVal = (field === "price" || field === "compare_price") && typeof value === "string" 
+    const finalVal = (field === "price" || field === "compare_price" || field === "cost_price") && typeof value === "string" 
       ? formatThousands(value) 
       : value;
     updated[index] = { ...updated[index], [field]: finalVal };
@@ -834,32 +884,14 @@ function OffersContent() {
         filesArray.map((file) => compressImageFile(file, 600, 0.7))
       );
 
-      setCatalogItemsList((prev) => {
-        const copy = [...prev];
-        const item = copy[itemIndex];
-        const existing = item.gallery || [];
-        
-        // Deduplicate and enforce max 5 items
-        const uniqueNew = base64List.filter((img) => !existing.includes(img));
-        const combined = [...existing, ...uniqueNew].slice(0, 5);
-        
-        item.enable_gallery = true;
-        item.gallery = combined;
-        return copy;
-      });
+      setCatalogItemsList((prev) => addCatalogItemGalleryPhotos(prev, itemIndex, base64List));
     } catch (err) {
       console.error("Error reading gallery files:", err);
     }
   };
 
   const handleRemoveItemGallery = (itemIndex: number, photoIndex: number) => {
-    setCatalogItemsList((prev) => {
-      const copy = [...prev];
-      const filtered = copy[itemIndex].gallery.filter((_, idx) => idx !== photoIndex);
-      copy[itemIndex].gallery = filtered;
-      copy[itemIndex].enable_gallery = filtered.length > 0;
-      return copy;
-    });
+    setCatalogItemsList((prev) => removeCatalogItemGalleryPhoto(prev, itemIndex, photoIndex));
   };
 
   // Item Attachment File Upload
@@ -882,43 +914,19 @@ function OffersContent() {
         file_type: file.type || file.name.split(".").pop() || "file",
         file_size: sizeKb > 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`,
       };
-      setCatalogItemsList((prev) => {
-        const copy = [...prev];
-        const existingAtts = copy[itemIndex].attachments || [];
-        // Avoid duplicate filename attachments
-        const nextAtts = existingAtts.some((a) => a.name === file.name)
-          ? existingAtts
-          : [...existingAtts, newAttachment];
-        copy[itemIndex].enable_attachments = true;
-        copy[itemIndex].attachments = nextAtts;
-        return copy;
-      });
+      setCatalogItemsList((prev) => addCatalogItemAttachment(prev, itemIndex, newAttachment));
     };
     reader.readAsDataURL(file);
   };
 
   const handleRemoveItemAttachment = (itemIndex: number, attId: string) => {
-    setCatalogItemsList((prev) => {
-      const copy = [...prev];
-      const filtered = copy[itemIndex].attachments.filter((a) => a.id !== attId);
-      copy[itemIndex].attachments = filtered;
-      copy[itemIndex].enable_attachments = filtered.length > 0;
-      return copy;
-    });
+    setCatalogItemsList((prev) => removeCatalogItemAttachment(prev, itemIndex, attId));
   };
 
   // Item Variants Mutations
   const handleAddVariantRow = (itemIndex: number) => {
-    setCatalogItemsList((prev) => {
-      const copy = [...prev];
-      const item = copy[itemIndex];
-      const nextNum = item.variants.length + 1;
-      item.variants = [
-        ...item.variants,
-        { id: `var-${Date.now()}-${nextNum}`, name: `Phiên bản ${nextNum}`, price: item.price || "", compare_price: "" },
-      ];
-      return copy;
-    });
+    const newVariantId = `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setCatalogItemsList((prev) => addCatalogItemVariantRow(prev, itemIndex, newVariantId));
   };
 
   const handleUpdateVariantField = (
@@ -927,23 +935,12 @@ function OffersContent() {
     field: keyof FormVariantState,
     value: string
   ) => {
-    setCatalogItemsList((prev) => {
-      const copy = [...prev];
-      const item = copy[itemIndex];
-      const finalVal = (field === "price" || field === "compare_price") ? formatThousands(value) : value;
-      item.variants[varIndex] = { ...item.variants[varIndex], [field]: finalVal };
-      return copy;
-    });
+    const finalVal = (field === "price" || field === "compare_price") ? formatThousands(value) : value;
+    setCatalogItemsList((prev) => updateCatalogItemVariantField(prev, itemIndex, varIndex, field, finalVal));
   };
 
   const handleRemoveVariantRow = (itemIndex: number, varIndex: number) => {
-    setCatalogItemsList((prev) => {
-      const copy = [...prev];
-      const item = copy[itemIndex];
-      if (item.variants.length <= 1) return copy;
-      item.variants = item.variants.filter((_, idx) => idx !== varIndex);
-      return copy;
-    });
+    setCatalogItemsList((prev) => removeCatalogItemVariantRow(prev, itemIndex, varIndex));
   };
 
   // Open Edit Modal with Pre-filled data
@@ -955,11 +952,18 @@ function OffersContent() {
 
     if (offer.items && offer.items.length > 0) {
       setCatalogItemsList(
-        offer.items.map((it, idx) => ({
+        offer.items.map((it, idx) => {
+          const linkedProd = it.product_id ? products.find((p) => p.id === it.product_id) : undefined;
+          const resolvedCost = it.cost_price ?? linkedProd?.cost_price ?? (offer.items?.length === 1 ? offer.cost_price : undefined);
+          return {
           id: it.id || `item-${Date.now()}-${idx}`,
+          offer_type: it.offer_type || "PRODUCT",
+          product_id: it.product_id,
+          bundle_quantity: String(it.bundle_quantity ?? 1),
           name: it.name,
           price: formatThousands(it.price),
           compare_price: it.compare_at_price ? formatThousands(it.compare_at_price) : "",
+          cost_price: resolvedCost !== undefined ? formatThousands(resolvedCost) : "",
           unit: it.unit || "cái",
           category: it.category || "Chung",
           description: it.description || "",
@@ -968,6 +972,7 @@ function OffersContent() {
           variants: it.variants && it.variants.length > 0
             ? it.variants.map((v) => ({
                 id: v.id,
+                product_variant_id: v.product_variant_id,
                 name: v.name,
                 price: formatThousands(v.price),
                 compare_price: v.compare_at_price ? formatThousands(v.compare_at_price) : "",
@@ -977,15 +982,37 @@ function OffersContent() {
           gallery: it.gallery || [],
           enable_attachments: Boolean(it.attachments && it.attachments.length > 0),
           attachments: it.attachments || [],
-        }))
+        };
+        })
       );
+      if (offer.is_combo) {
+        const mode = offer.combo_discount_mode || ((offer.combo_discount_percent || 0) > 0 ? "PERCENT" : "NONE");
+        setComboDiscountMode(mode);
+        setComboDiscountPercent(offer.combo_discount_percent ? String(offer.combo_discount_percent) : "");
+        setComboFinalPrice(mode === "FIXED_PRICE" || offer.price ? formatThousands(offer.price) : "");
+      } else {
+        setComboDiscountMode("NONE");
+        setComboDiscountPercent("");
+        setComboFinalPrice("");
+      }
     } else {
+      setComboDiscountMode("NONE");
+      setComboDiscountPercent("");
+      setComboFinalPrice("");
       setCatalogItemsList([
         {
           id: `item-${Date.now()}`,
+          offer_type: offer.offer_type,
+          product_id: offer.product_id,
+          bundle_quantity: "1",
           name: offer.name,
           price: formatThousands(offer.price),
           compare_price: offer.compare_at_price ? formatThousands(offer.compare_at_price) : "",
+          cost_price: (() => {
+            const linkedProd = offer.product_id ? products.find((p) => p.id === offer.product_id) : undefined;
+            const c = offer.cost_price ?? linkedProd?.cost_price;
+            return c !== undefined ? formatThousands(c) : "";
+          })(),
           unit: offer.service_unit || "cái",
           category: "Chung",
           description: offer.short_description || offer.description || "",
@@ -1077,6 +1104,10 @@ function OffersContent() {
   const handleCloseModal = () => {
     setIsCreateOpen(false);
     setEditingOffer(null);
+    setOfferFormError(null);
+    setComboDiscountMode("NONE");
+    setComboDiscountPercent("");
+    setComboFinalPrice("");
     setFormName("");
     setFormCategory("Chung");
     setFormShortDesc("");
@@ -1116,10 +1147,147 @@ function OffersContent() {
     return matchSearch;
   });
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const comboPricing = useMemo(() => {
+    const isMulti = catalogItemsList.length > 1;
+    const originalTotal = catalogItemsList.reduce((sum, it) => {
+      const unitPrice = parseThousands(it.price) || 0;
+      const qty = Math.max(1, parseInt(it.bundle_quantity || "1", 10) || 1);
+      return sum + unitPrice * qty;
+    }, 0);
+    if (!isMulti) {
+      return { originalTotal, finalPrice: originalTotal, discountPercent: 0, savings: 0, error: null as string | null };
+    }
+    if (comboDiscountMode === "NONE") {
+      return { originalTotal, finalPrice: originalTotal, discountPercent: 0, savings: 0, error: null as string | null };
+    }
+    if (comboDiscountMode === "PERCENT") {
+      const rawPct = Number(comboDiscountPercent.replace(",", "."));
+      if (!comboDiscountPercent.trim() || !Number.isFinite(rawPct) || rawPct <= 0 || rawPct >= 100) {
+        return {
+          originalTotal,
+          finalPrice: originalTotal,
+          discountPercent: 0,
+          savings: 0,
+          error: "Vui lòng nhập % giảm giá hợp lệ (lớn hơn 0% và nhỏ hơn 100%).",
+        };
+      }
+      const computedFinal = Math.max(0, Math.round(originalTotal * (1 - rawPct / 100)));
+      if (originalTotal > 0 && computedFinal >= originalTotal) {
+        return {
+          originalTotal,
+          finalPrice: originalTotal,
+          discountPercent: 0,
+          savings: 0,
+          error: "Giá Combo sau giảm phải nhỏ hơn tổng số tiền gốc.",
+        };
+      }
+      const normalizedPct =
+        originalTotal > 0 ? Number((((originalTotal - computedFinal) / originalTotal) * 100).toFixed(1)) : Number(rawPct.toFixed(1));
+      return {
+        originalTotal,
+        finalPrice: computedFinal,
+        discountPercent: normalizedPct,
+        savings: Math.max(0, originalTotal - computedFinal),
+        error: null as string | null,
+      };
+    }
+
+    // FIXED_PRICE
+    if (!comboFinalPrice.trim()) {
+      return {
+        originalTotal,
+        finalPrice: originalTotal,
+        discountPercent: 0,
+        savings: 0,
+        error: "Vui lòng nhập số tiền Combo sau giảm.",
+      };
+    }
+    const enteredFinal = parseThousands(comboFinalPrice);
+    if (!Number.isSafeInteger(enteredFinal) || enteredFinal < 0) {
+      return {
+        originalTotal,
+        finalPrice: originalTotal,
+        discountPercent: 0,
+        savings: 0,
+        error: "Số tiền sau giảm không hợp lệ.",
+      };
+    }
+    if (originalTotal > 0 && enteredFinal >= originalTotal) {
+      return {
+        originalTotal,
+        finalPrice: enteredFinal,
+        discountPercent: 0,
+        savings: 0,
+        error: `Số tiền sau giảm (${formatVND(enteredFinal)}) bắt buộc phải nhỏ hơn tổng số tiền gốc (${formatVND(originalTotal)}).`,
+      };
+    }
+    const pct = originalTotal > 0 ? Number((((originalTotal - enteredFinal) / originalTotal) * 100).toFixed(1)) : 0;
+    return {
+      originalTotal,
+      finalPrice: enteredFinal,
+      discountPercent: pct,
+      savings: Math.max(0, originalTotal - enteredFinal),
+      error: null as string | null,
+    };
+  }, [catalogItemsList, comboDiscountMode, comboDiscountPercent, comboFinalPrice]);
+
+  const createCanonicalProductFromItem = async (item: FormItemState, fallbackName?: string): Promise<Product> => {
+    const prodName = item.name.trim() || (fallbackName || "").trim();
+    if (!prodName) {
+      throw new Error("Vui lòng nhập Tên sản phẩm trước khi lưu vào Thư viện.");
+    }
+    const parsedPrice = parseThousands(item.price) || 0;
+    const parsedCompare = item.compare_price ? parseThousands(item.compare_price) : undefined;
+    const parsedCost = item.cost_price.trim() ? parseThousands(item.cost_price) : undefined;
+    const validAtts = (item.attachments || []).filter((a) => a.name.trim() && a.file_url.trim());
+    const itemVariants: OfferVariant[] =
+      item.enable_variants && item.variants.length > 0
+        ? item.variants
+            .filter((v) => v.name.trim() !== "")
+            .map((v) => ({
+              id: v.id,
+              name: v.name.trim(),
+              price: parseThousands(v.price) || parsedPrice,
+              compare_at_price: v.compare_price ? parseThousands(v.compare_price) : undefined,
+              cost_price: parsedCost,
+              created_at: new Date().toISOString(),
+            }))
+        : [];
+    return await addProduct({
+      organization_id: organization.id || store.organization_id || store.owner_actor_id || "",
+      store_id: store.id,
+      name: prodName,
+      price: parsedPrice,
+      compare_at_price: parsedCompare,
+      cost_price: parsedCost,
+      unit: item.unit.trim() || "cái",
+      category: item.category.trim() || formCategory.trim() || "Chung",
+      description: item.description.trim(),
+      image_url: item.image_url?.trim() || undefined,
+      gallery: item.enable_gallery || item.gallery.length > 0 ? item.gallery : [],
+      attachments: validAtts,
+      variants: itemVariants,
+      is_available: true,
+    });
+  };
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingOffer) return;
+    setOfferFormError(null);
+
+    const isMultiple = catalogItemsList.length > 1;
+    if (isMultiple && comboPricing.error) {
+      setOfferFormError(comboPricing.error);
+      return;
+    }
+
+    setIsSubmittingOffer(true);
     try {
       const resolvedName = formName.trim() || catalogItemsList[0]?.name?.trim() || "Offer Thương Mại Mới";
+      if (!store.id || store.id === "store_actor_empty") {
+        throw new Error("Bạn chưa tạo cửa hàng. Vui lòng tạo và lưu thông tin cửa hàng ở Thiết lập cửa hàng trước.");
+      }
 
       // Resolve Bank Info
       const chosenBankBin = useCustomBank ? formBankBin : defaultBankBin;
@@ -1138,25 +1306,68 @@ function OffersContent() {
         : undefined;
 
       if (saveAsDefaultStoreBank && chosenAccountNo) {
-        updateStore({
+        await updateStore({
           payment_settings: offerPaymentSettings,
         });
       }
 
+      // Auto-create canonical product in Master Library for any PRODUCT row not yet linked
+      const productLookup = new Map<string, Product>(products.map((p) => [p.id, p]));
+      const resolvedRows: FormItemState[] = [];
+      for (let idx = 0; idx < catalogItemsList.length; idx++) {
+        const it = catalogItemsList[idx];
+        if (it.offer_type === "PRODUCT" && (!it.product_id || !productLookup.has(it.product_id))) {
+          if (isMultiple && !it.name.trim()) {
+            throw new Error(`Vui lòng nhập tên cho sản phẩm thứ ${idx + 1} trong Combo.`);
+          }
+          const createdProd = await createCanonicalProductFromItem(it, !isMultiple ? resolvedName : undefined);
+          productLookup.set(createdProd.id, createdProd);
+          resolvedRows.push({
+            ...it,
+            product_id: createdProd.id,
+            name: it.name.trim() || createdProd.name,
+            variants: createdProd.variants?.length
+              ? createdProd.variants.map((v) => ({
+                  id: v.id,
+                  product_variant_id: v.id,
+                  name: v.name,
+                  price: formatThousands(v.price),
+                  compare_price: v.compare_at_price ? formatThousands(v.compare_at_price) : "",
+                }))
+              : it.variants,
+          });
+        } else {
+          // Sync updated cost_price back to the linked canonical product if changed
+          if (it.offer_type === "PRODUCT" && it.product_id && it.cost_price.trim()) {
+            const existingProd = productLookup.get(it.product_id);
+            const nextCost = parseThousands(it.cost_price);
+            if (existingProd && existingProd.cost_price !== nextCost) {
+              const updatedProd = await updateProduct(existingProd.id, { cost_price: nextCost });
+              productLookup.set(existingProd.id, updatedProd || { ...existingProd, cost_price: nextCost });
+            }
+          }
+          resolvedRows.push(it);
+        }
+      }
+
       // Map Items (if item name is blank, default to resolvedName)
-      const validItems: OfferItem[] = catalogItemsList.map((it, idx) => {
-        const itemName = it.name.trim() || (catalogItemsList.length === 1 ? resolvedName : `Sản phẩm ${idx + 1}`);
+      const validItems: OfferItem[] = resolvedRows.map((it, idx) => {
+        const linkedProd = it.product_id ? productLookup.get(it.product_id) : undefined;
+        const itemName = it.name.trim() || (resolvedRows.length === 1 ? resolvedName : `Sản phẩm ${idx + 1}`);
         const itemPrice = parseThousands(it.price) || 0;
         const itemComparePrice = it.compare_price ? parseThousands(it.compare_price) : undefined;
+        const itemCostPrice = it.cost_price.trim() ? parseThousands(it.cost_price) : linkedProd?.cost_price;
+        const bundleQty = isMultiple ? Math.max(1, parseInt(it.bundle_quantity || "1", 10) || 1) : 1;
         const itemVariants: OfferVariant[] = it.enable_variants
           ? it.variants
               .filter((v) => v.name.trim() !== "")
               .map((v, vIdx) => ({
                 id: v.id || `var-${Date.now()}-${vIdx}`,
+                product_variant_id: v.product_variant_id ?? (it.offer_type === "PRODUCT" ? v.id : undefined),
                 name: v.name.trim(),
                 price: parseThousands(v.price) || itemPrice,
                 compare_at_price: v.compare_price ? parseThousands(v.compare_price) : undefined,
-                cost_price: (parseThousands(v.price) || itemPrice) * 0.5,
+                cost_price: itemCostPrice,
                 created_at: new Date().toISOString(),
               }))
           : [];
@@ -1164,9 +1375,13 @@ function OffersContent() {
         return {
           id: it.id || `item-${Date.now()}-${idx}`,
           name: itemName,
+          offer_type: it.offer_type,
+          product_id: it.offer_type === "PRODUCT" ? it.product_id : undefined,
+          bundle_quantity: bundleQty,
+          inventory_tracking: it.offer_type === "PRODUCT" ? linkedProd?.inventory_tracking === true : false,
           price: itemPrice,
           compare_at_price: itemComparePrice,
-          cost_price: itemPrice * 0.5,
+          cost_price: itemCostPrice,
           unit: it.unit.trim() || "cái",
           category: it.category.trim() || "Chung",
           description: it.description.trim(),
@@ -1178,8 +1393,39 @@ function OffersContent() {
         };
       });
 
-      const isMultiple = validItems.length > 1;
-      const basePrice = validItems.length > 0 ? Math.min(...validItems.map((p) => p.price)) : 0;
+      if (validItems.some((item) => item.offer_type === "PRODUCT" && (!item.product_id || !productLookup.has(item.product_id)))) {
+        throw new Error("Sản phẩm vật lý cần được liên kết hoặc tạo vào Thư viện sản phẩm gốc.");
+      }
+
+      const resolvedOfferType: OfferType = validItems.every((item) => item.offer_type === "SERVICE")
+        ? "SERVICE"
+        : validItems.every((item) => item.offer_type === "DIGITAL_PRODUCT")
+          ? "DIGITAL_PRODUCT"
+          : "PRODUCT";
+      const basePrice = isMultiple ? comboPricing.finalPrice : validItems[0]?.price || 0;
+      const resolvedComparePrice = isMultiple
+        ? comboPricing.discountPercent > 0
+          ? comboPricing.originalTotal
+          : undefined
+        : validItems[0]?.compare_at_price || undefined;
+      const resolvedCostPrice = isMultiple
+        ? validItems.every((item) => item.cost_price !== undefined)
+          ? validItems.reduce((sum, item) => sum + (item.cost_price || 0) * (item.bundle_quantity || 1), 0)
+          : undefined
+        : validItems[0]?.cost_price;
+      const comboMetaPayload = isMultiple
+        ? {
+            is_combo: true,
+            combo_original_total: comboPricing.originalTotal,
+            combo_discount_percent: comboPricing.discountPercent,
+            combo_discount_mode: comboDiscountMode,
+          }
+        : {
+            is_combo: false,
+            combo_original_total: undefined,
+            combo_discount_percent: undefined,
+            combo_discount_mode: undefined,
+          };
       
       // Primary Image: Custom cover if set, otherwise first item's image
       const primaryImg =
@@ -1231,17 +1477,21 @@ function OffersContent() {
       };
 
       if (editingOffer) {
-        updateOffer(editingOffer.id, {
+        await updateOffer(editingOffer.id, {
           name: resolvedName,
           slug: slugify(resolvedName),
           store_slug: store.slug || "auto",
+          offer_type: resolvedOfferType,
+          product_id: validItems.length === 1 && validItems[0].offer_type === "PRODUCT" ? validItems[0].product_id : undefined,
+          inventory_tracking: validItems.length === 1 ? validItems[0].inventory_tracking === true : validItems.some((item) => item.inventory_tracking === true),
           category_id: formCategory.trim() || "Chung",
-          short_description: formShortDesc.trim() || (isMultiple ? `Offer gồm ${validItems.length} sản phẩm/dịch vụ.` : validItems[0]?.description || ""),
-          description: formShortDesc.trim() || (isMultiple ? `Offer gồm ${validItems.length} sản phẩm/dịch vụ.` : validItems[0]?.description || ""),
+          short_description: formShortDesc.trim() || (isMultiple ? `Combo gồm ${validItems.length} sản phẩm/dịch vụ.` : validItems[0]?.description || ""),
+          description: formShortDesc.trim() || (isMultiple ? `Combo gồm ${validItems.length} sản phẩm/dịch vụ.` : validItems[0]?.description || ""),
           price: basePrice,
-          compare_at_price: !isMultiple && validItems[0]?.compare_at_price ? validItems[0].compare_at_price : undefined,
-          cost_price: basePrice * 0.5,
+          compare_at_price: resolvedComparePrice,
+          cost_price: resolvedCostPrice,
           offer_structure: isMultiple ? "MENU_CATALOG" : "SINGLE",
+          ...comboMetaPayload,
           image_url: primaryImg,
           gallery: topGallery,
           attachments: topAttachments,
@@ -1252,26 +1502,27 @@ function OffersContent() {
           fulfillment_override: fulfillmentOverridePayload,
         });
       } else {
-        createOffer({
+        await createOffer({
           organization_id: orgId,
           store_id: storeId,
           store_slug: store.slug || "auto",
-          offer_type: "PRODUCT",
+          offer_type: resolvedOfferType,
           offer_structure: isMultiple ? "MENU_CATALOG" : "SINGLE",
+          ...comboMetaPayload,
           name: resolvedName,
           slug: slugify(resolvedName),
           category_id: formCategory.trim() || "Chung",
-          short_description: formShortDesc.trim() || (isMultiple ? `Bảng giá gồm ${validItems.length} sản phẩm/dịch vụ.` : validItems[0]?.description || ""),
-          description: formShortDesc.trim() || (isMultiple ? `Bảng giá gồm ${validItems.length} sản phẩm/dịch vụ.` : validItems[0]?.description || ""),
+          short_description: formShortDesc.trim() || (isMultiple ? `Combo trọn gói ${validItems.length} sản phẩm/dịch vụ.` : validItems[0]?.description || ""),
+          description: formShortDesc.trim() || (isMultiple ? `Combo trọn gói ${validItems.length} sản phẩm/dịch vụ.` : validItems[0]?.description || ""),
           price: basePrice,
-          compare_at_price: !isMultiple && validItems[0]?.compare_at_price ? validItems[0].compare_at_price : undefined,
-          cost_price: basePrice * 0.5,
+          compare_at_price: resolvedComparePrice,
+          cost_price: resolvedCostPrice,
           status: "ACTIVE",
           image_url: primaryImg,
           gallery: topGallery,
           attachments: topAttachments,
           variants: topVariants,
-          inventory_tracking: !isMultiple,
+          inventory_tracking: validItems.length === 1 ? validItems[0].inventory_tracking === true : validItems.some((item) => item.inventory_tracking === true),
           items: validItems,
           payment_settings: offerPaymentSettings,
           payment_override: paymentOverridePayload,
@@ -1279,16 +1530,16 @@ function OffersContent() {
         });
       }
 
-      // Auto-sync products into Master Product Library
-      syncProductsFromOfferItems(validItems, orgId);
-
       setToastMessage(editingOffer ? `Đã lưu cập nhật Offer "${resolvedName}" thành công!` : `Đã tạo Offer "${resolvedName}" và phát hành thành công!`);
       setTimeout(() => setToastMessage(null), 4000);
 
       handleCloseModal();
     } catch (err: any) {
       console.error("Error saving offer:", err);
-      alert(`Đã xảy ra lỗi khi lưu Offer: ${err.message || err}`);
+      const errMsg = formatSellerErrorMessage(err, "Không thể lưu Offer. Vui lòng thử lại.");
+      setOfferFormError(`Không thể lưu Offer: ${errMsg}`);
+    } finally {
+      setIsSubmittingOffer(false);
     }
   };
 
@@ -1364,9 +1615,17 @@ function OffersContent() {
             <button
               onClick={() => {
                 setEditingOffer(null);
+                setOfferFormError(null);
+                setComboDiscountMode("NONE");
+                setComboDiscountPercent("");
+                setComboFinalPrice("");
                 setFormName("");
                 setFormShortDesc("");
-                setCatalogItemsList([createDefaultItem()]);
+                setCatalogItemsList(
+                  activeTab === "CATALOG"
+                    ? [createDefaultItem(0), createDefaultItem(1)]
+                    : [createDefaultItem(0)]
+                );
                 setIsCreateOpen(true);
               }}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition-all cursor-pointer"
@@ -1595,7 +1854,19 @@ function OffersContent() {
                       </div>
                     )}
                     <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-                      {isCatalog ? (
+                      {offer.is_combo ? (
+                        <>
+                          <span className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-purple-700 text-white backdrop-blur-md flex items-center gap-1">
+                            <ListOrdered className="w-3 h-3" />
+                            <span>COMBO ({offer.items?.length || 0} SP)</span>
+                          </span>
+                          {(offer.combo_discount_percent || 0) > 0 && (
+                            <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-rose-600 text-white">
+                              -{offer.combo_discount_percent}%
+                            </span>
+                          )}
+                        </>
+                      ) : isCatalog ? (
                         <span className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-700 text-white backdrop-blur-md flex items-center gap-1">
                           <ListOrdered className="w-3 h-3" />
                           <span>OFFER ({offer.items?.length || 0} MỤC)</span>
@@ -1640,7 +1911,7 @@ function OffersContent() {
 
                     <div className="flex items-baseline gap-2">
                       <span className="text-base font-black text-blue-600 dark:text-blue-400">
-                        {isCatalog ? `Từ ${formatVND(offer.price)}` : formatVND(offer.price)}
+                        {offer.is_combo ? formatVND(offer.price) : isCatalog ? `Từ ${formatVND(offer.price)}` : formatVND(offer.price)}
                       </span>
                       {offer.compare_at_price && (
                         <span className="text-xs text-neutral-400 line-through">
@@ -1891,60 +2162,40 @@ function OffersContent() {
                           </div>
 
                           {/* Name */}
-                          <div className="flex-1 w-full">
+                          <div className="flex-1 min-w-0 w-full">
                             <input
                               type="text"
                               placeholder="Tên sản phẩm / dịch vụ *"
                               value={item.name}
                               onChange={(e) => handleUpdateCatalogItemField(idx, "name", e.target.value)}
-                              className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-800 border text-xs font-bold text-neutral-900 dark:text-neutral-100 focus:ring-2 focus:ring-emerald-500"
+                              className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs font-bold text-neutral-900 dark:text-neutral-100 focus:ring-2 focus:ring-emerald-500 outline-none"
                             />
                           </div>
 
-                          {/* Price (VNĐ) */}
-                          <div className="w-full sm:w-32">
-                            <div className="relative">
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                placeholder="3.500.000"
-                                value={item.price}
-                                onChange={(e) => handleUpdateCatalogItemField(idx, "price", e.target.value)}
-                                className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border text-xs font-black text-emerald-600 dark:text-emerald-400 font-mono text-right focus:ring-2 focus:ring-emerald-500"
-                              />
-                              <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
-                                đ
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Giá gạch (Compare at price) */}
-                          <div className="w-full sm:w-32">
-                            <div className="relative">
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                placeholder="Giá gạch..."
-                                value={item.compare_price}
-                                onChange={(e) => handleUpdateCatalogItemField(idx, "compare_price", e.target.value)}
-                                className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border text-xs text-neutral-400 dark:text-neutral-500 line-through font-mono text-right focus:ring-2 focus:ring-emerald-500"
-                              />
-                              <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
-                                đ
-                              </span>
-                            </div>
-                          </div>
-
                           {/* Unit */}
-                          <div className="w-full sm:w-20">
+                          <div className="w-full sm:w-20 shrink-0">
                             <input
                               type="text"
                               placeholder="Đơn vị"
                               value={item.unit}
                               onChange={(e) => handleUpdateCatalogItemField(idx, "unit", e.target.value)}
-                              className="w-full px-2.5 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-800 border text-xs text-neutral-600 dark:text-neutral-300 text-center"
+                              className="w-full px-2.5 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-600 dark:text-neutral-300 text-center outline-none"
                             />
                           </div>
+
+                          {catalogItemsList.length > 1 && (
+                            <div className="w-full sm:w-20 shrink-0">
+                              <input
+                                type="number"
+                                min={1}
+                                title="Số lượng trong 1 Combo"
+                                placeholder="SL"
+                                value={item.bundle_quantity}
+                                onChange={(e) => handleUpdateCatalogItemField(idx, "bundle_quantity", e.target.value)}
+                                className="w-full px-2.5 py-2 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-xs font-bold text-purple-700 dark:text-purple-300 text-center"
+                              />
+                            </div>
+                          )}
 
                           {/* Delete Button */}
                           <button
@@ -1956,6 +2207,131 @@ function OffersContent() {
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
+                        </div>
+
+                        {/* Pricing Row: 3 Equal Columns */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="space-y-1">
+                            <span className="block text-[10px] font-bold text-neutral-500">Giá bán *</span>
+                            <div className="relative">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="Nhập giá bán"
+                                value={item.price}
+                                onChange={(e) => handleUpdateCatalogItemField(idx, "price", e.target.value)}
+                                className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs font-black text-emerald-600 dark:text-emerald-400 font-mono text-right focus:ring-2 focus:ring-emerald-500 outline-none"
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
+                                đ
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <span className="block text-[10px] font-bold text-neutral-500">Giá gạch (khuyến mãi)</span>
+                            <div className="relative">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="Không bắt buộc"
+                                value={item.compare_price}
+                                onChange={(e) => handleUpdateCatalogItemField(idx, "compare_price", e.target.value)}
+                                className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-400 dark:text-neutral-500 line-through font-mono text-right focus:ring-2 focus:ring-emerald-500 outline-none"
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
+                                đ
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <span className="block text-[10px] font-bold text-neutral-500">Giá vốn (nội bộ)</span>
+                            <div className="relative">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="Tính lãi gộp"
+                                title="Giá vốn nội bộ để tính Lãi gộp (không hiện cho khách)"
+                                value={item.cost_price}
+                                onChange={(e) => handleUpdateCatalogItemField(idx, "cost_price", e.target.value)}
+                                className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs font-bold text-neutral-800 dark:text-neutral-200 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 font-mono text-right focus:ring-2 focus:ring-emerald-500 outline-none"
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
+                                đ
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <span className="block text-[10px] font-bold text-neutral-500">Loại hàng đã phân loại</span>
+                            <DarkSelect
+                              value={item.offer_type}
+                              options={[
+                                { value: "PRODUCT", label: "Sản phẩm vật lý" },
+                                { value: "SERVICE", label: "Dịch vụ" },
+                                { value: "DIGITAL_PRODUCT", label: "Sản phẩm số" },
+                              ]}
+                              onChange={(val) => {
+                                const type = val as OfferType;
+                                setCatalogItemsList((previous) => previous.map((row, rowIndex) => rowIndex === idx ? { ...row, offer_type: type, product_id: type === "PRODUCT" ? row.product_id : undefined } : row));
+                              }}
+                            />
+                          </div>
+                          {item.offer_type === "PRODUCT" && (
+                            <div className="space-y-1">
+                              <span className="block text-[10px] font-bold text-neutral-500">Liên kết sản phẩm chuẩn</span>
+                              <DarkSelect
+                                value={item.product_id || ""}
+                                options={[
+                                  { value: "", label: "Tạo sản phẩm mới" },
+                                  ...products
+                                    .filter((product) => product.store_id === store.id)
+                                    .map((product) => ({ value: product.id, label: product.name })),
+                                ]}
+                                onChange={(selectedId) => {
+                                  if (!selectedId) {
+                                    setCatalogItemsList((previous) => previous.map((row, rowIndex) => rowIndex !== idx ? row : {
+                                      ...row,
+                                      product_id: undefined,
+                                      name: "",
+                                      price: "",
+                                      compare_price: "",
+                                      cost_price: "",
+                                      unit: "cái",
+                                      category: "Chung",
+                                      description: "",
+                                      image_url: "",
+                                      enable_variants: false,
+                                      variants: [],
+                                      enable_gallery: false,
+                                      gallery: [],
+                                      enable_attachments: false,
+                                      attachments: [],
+                                    }));
+                                    return;
+                                  }
+                                  const product = products.find((row) => row.id === selectedId);
+                                  setCatalogItemsList((previous) => previous.map((row, rowIndex) => rowIndex !== idx ? row : {
+                                    ...row,
+                                    product_id: product?.id,
+                                    name: product?.name || row.name,
+                                    price: product ? formatThousands(product.price) : row.price,
+                                    compare_price: product?.compare_at_price ? formatThousands(product.compare_at_price) : "",
+                                    cost_price: product?.cost_price !== undefined ? formatThousands(product.cost_price) : "",
+                                    unit: product?.unit || "cái",
+                                    category: product?.category || "Chung",
+                                    description: product?.description || "",
+                                    image_url: product?.image_url || "",
+                                    enable_variants: Boolean(product?.variants?.length),
+                                    variants: product?.variants?.length ? product.variants.map((variant) => ({ id: variant.id, product_variant_id: variant.id, name: variant.name, price: formatThousands(variant.price), compare_price: variant.compare_at_price ? formatThousands(variant.compare_at_price) : "" })) : [],
+                                  }));
+                                }}
+                              />
+                            </div>
+                          )}
                         </div>
 
                         {/* Description & Category Row */}
@@ -2217,6 +2593,128 @@ function OffersContent() {
                       <span>📦 Chọn Từ Thư Viện ({products.length})</span>
                     </button>
                   </div>
+
+                  {/* COMBO BUNDLE PRICING & TOTAL DISCOUNT PANEL */}
+                  {catalogItemsList.length > 1 && (
+                    <div className="mt-3 p-4 rounded-2xl bg-purple-50/80 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/60 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-black text-purple-900 dark:text-purple-200 flex items-center gap-1.5">
+                            <Percent className="w-4 h-4 text-purple-600" />
+                            <span>Cấu Hình Combo Trọn Gói & Giảm Giá Tổng</span>
+                          </span>
+                          <p className="text-[11px] text-purple-700 dark:text-purple-300">
+                            Phát hành dạng Combo bắt buộc khách mua cả bộ ({catalogItemsList.length} sản phẩm).
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[11px] text-neutral-500 block">Tổng số tiền gốc:</span>
+                          <span className="text-sm font-black text-neutral-900 dark:text-neutral-100">
+                            {formatVND(comboPricing.originalTotal)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          { id: "NONE", label: "Không giảm giá" },
+                          { id: "PERCENT", label: "Giảm theo %" },
+                          { id: "FIXED_PRICE", label: "Nhập tiền sau giảm" },
+                        ].map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setOfferFormError(null);
+                              setComboDiscountMode(opt.id as "NONE" | "PERCENT" | "FIXED_PRICE");
+                            }}
+                            className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                              comboDiscountMode === opt.id
+                                ? "bg-purple-600 border-purple-600 text-white shadow-xs"
+                                : "bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {comboDiscountMode === "PERCENT" && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                          <div>
+                            <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                              Phần trăm giảm cho Combo (%) *
+                            </label>
+                            <div className="relative">
+                              <input
+                                type="number"
+                                min="1"
+                                max="99"
+                                step="0.1"
+                                placeholder="VD: 15"
+                                value={comboDiscountPercent}
+                                onChange={(e) => {
+                                  setOfferFormError(null);
+                                  setComboDiscountPercent(e.target.value);
+                                }}
+                                className="w-full px-3 py-2 pr-8 rounded-xl bg-white dark:bg-neutral-900 border border-purple-300 dark:border-purple-700 font-bold text-xs"
+                              />
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-neutral-400">%</span>
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-white dark:bg-neutral-900 border border-purple-200 dark:border-purple-800 flex flex-col justify-center">
+                            <span className="text-[10px] text-neutral-500">Giá Combo khách thanh toán:</span>
+                            <span className="text-sm font-black text-rose-600">
+                              {formatVND(comboPricing.finalPrice)}
+                              {comboPricing.savings > 0 && (
+                                <span className="ml-1.5 text-[11px] font-bold text-emerald-600">
+                                  (Tiết kiệm {formatVND(comboPricing.savings)})
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {comboDiscountMode === "FIXED_PRICE" && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                          <div>
+                            <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                              Số tiền Combo sau giảm (VNĐ, &lt; Tổng gốc) *
+                            </label>
+                            <div className="relative">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="Nhập giá bán combo..."
+                                value={comboFinalPrice}
+                                onChange={(e) => {
+                                  setOfferFormError(null);
+                                  setComboFinalPrice(formatThousands(e.target.value));
+                                }}
+                                className="w-full px-3 py-2 pr-7 rounded-xl bg-white dark:bg-neutral-900 border border-purple-300 dark:border-purple-700 font-bold text-xs text-right"
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-neutral-400">đ</span>
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-white dark:bg-neutral-900 border border-purple-200 dark:border-purple-800 flex flex-col justify-center">
+                            <span className="text-[10px] text-neutral-500">Tự động tính % giảm hiển thị cho người mua:</span>
+                            {comboPricing.error ? (
+                              <span className="text-[11px] font-bold text-red-600">{comboPricing.error}</span>
+                            ) : (
+                              <span className="text-sm font-black text-emerald-600">
+                                Giảm {comboPricing.discountPercent}% • Tiết kiệm {formatVND(comboPricing.savings)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {comboDiscountMode === "PERCENT" && comboPricing.error && (
+                        <p className="text-[11px] font-bold text-red-600">{comboPricing.error}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Mô tả ngắn gọn / Ghi chú chung */}
@@ -2475,25 +2973,24 @@ function OffersContent() {
                             <span>Quản lý / Thêm tài khoản</span>
                           </button>
                         </div>
-                        <select
+                        <DarkSelect
                           value={customPaymentAccountId}
-                          onChange={(e) => {
-                            if (e.target.value === "__ADD_NEW__") {
+                          options={[
+                            { value: "", label: "-- Dùng tài khoản mặc định của Cửa hàng --" },
+                            ...paymentAccounts.map((acc) => ({
+                              value: acc.id,
+                              label: `${acc.bank_short_name} - ${acc.account_number} (${acc.account_name})${acc.is_default ? " ★ Mặc định" : ""}`,
+                            })),
+                            { value: "__ADD_NEW__", label: "+ Thêm tài khoản ngân hàng mới..." },
+                          ]}
+                          onChange={(val) => {
+                            if (val === "__ADD_NEW__") {
                               handleOpenManageBankAccounts();
                             } else {
-                              setCustomPaymentAccountId(e.target.value);
+                              setCustomPaymentAccountId(val);
                             }
                           }}
-                          className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 font-bold"
-                        >
-                          <option value="">-- Dùng tài khoản mặc định của Cửa hàng --</option>
-                          {paymentAccounts.map((acc) => (
-                            <option key={acc.id} value={acc.id}>
-                              {acc.bank_short_name} - {acc.account_number} ({acc.account_name}) {acc.is_default ? "★ Mặc định" : ""}
-                            </option>
-                          ))}
-                          <option value="__ADD_NEW__">+ Thêm tài khoản ngân hàng mới...</option>
-                        </select>
+                        />
                       </div>
 
                       {/* Payment Methods Checkboxes */}
@@ -2560,16 +3057,17 @@ function OffersContent() {
                       {customPaymentMethods.includes("PAY_LATER") && (
                         <div className="p-3 rounded-xl bg-white dark:bg-neutral-900 border border-blue-200 dark:border-blue-800 flex items-center gap-3">
                           <span className="text-[11px] text-neutral-600 dark:text-neutral-400 font-bold">Kỳ hạn trả sau:</span>
-                          <select
+                          <DarkSelect
                             value={customPayLaterTerms}
-                            onChange={(e) => setCustomPayLaterTerms(e.target.value as any)}
-                            className="px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 font-bold text-xs"
-                          >
-                            <option value="NET_7">NET 7 (7 ngày)</option>
-                            <option value="NET_15">NET 15 (15 ngày)</option>
-                            <option value="NET_30">NET 30 (30 ngày)</option>
-                            <option value="NET_45">NET 45 (45 ngày)</option>
-                          </select>
+                            className="w-40"
+                            options={[
+                              { value: "NET_7", label: "NET 7 (7 ngày)" },
+                              { value: "NET_15", label: "NET 15 (15 ngày)" },
+                              { value: "NET_30", label: "NET 30 (30 ngày)" },
+                              { value: "NET_45", label: "NET 45 (45 ngày)" },
+                            ]}
+                            onChange={(val) => setCustomPayLaterTerms(val as any)}
+                          />
                         </div>
                       )}
                     </div>
@@ -2876,7 +3374,7 @@ function OffersContent() {
                                 placeholder="Để trống nếu lấy theo địa chỉ cửa hàng..."
                                 value={customPickupAddress}
                                 onChange={(e) => setCustomPickupAddress(e.target.value)}
-                                className="w-full px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-xs"
+                                className="w-full px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-xs resize-none"
                               />
                             </div>
                           )}
@@ -2912,22 +3410,40 @@ function OffersContent() {
                   )}
                 </div>
 
+                {offerFormError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs font-bold flex items-center gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{offerFormError}</span>
+                  </div>
+                )}
+
                 {/* Action buttons */}
                 <div className="flex items-center justify-end gap-3 pt-4 border-t border-neutral-100 dark:border-neutral-800">
                   <button
                     type="button"
+                    disabled={isSubmittingOffer}
                     onClick={handleCloseModal}
-                    className="px-4 py-2 text-xs font-medium text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800 rounded-xl cursor-pointer"
+                    className="px-4 py-2 text-xs font-medium text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800 rounded-xl cursor-pointer disabled:opacity-50"
                   >
                     Hủy
                   </button>
                   <button
                     type="button"
+                    disabled={isSubmittingOffer}
                     onClick={handleFormSubmit}
-                    className="px-6 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-md transition-all cursor-pointer flex items-center gap-1.5"
+                    className="px-6 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-md transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Check className="w-4 h-4" />
-                    <span>{editingOffer ? "Lưu Thay Đổi Offer" : "Tạo Offer & Phát Hành Ngay"}</span>
+                    <span>
+                      {isSubmittingOffer
+                        ? "Đang lưu..."
+                        : editingOffer
+                        ? "Lưu Thay Đổi Offer"
+                        : "Tạo Offer & Phát Hành Ngay"}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -3218,61 +3734,82 @@ function OffersContent() {
                     </div>
 
                     {/* Name */}
-                    <div className="flex-1 w-full">
+                    <div className="flex-1 min-w-0 w-full">
                       <input
                         type="text"
                         required
                         placeholder="Tên sản phẩm / dịch vụ *"
                         value={libProdItem.name}
                         onChange={(e) => handleUpdateLibProdField("name", e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-800 border text-xs font-bold text-neutral-900 dark:text-neutral-100 focus:ring-2 focus:ring-purple-500"
+                        className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs font-bold text-neutral-900 dark:text-neutral-100 focus:ring-2 focus:ring-purple-500 outline-none"
                       />
                     </div>
 
-                    {/* Price (VNĐ) */}
-                    <div className="w-full sm:w-32">
-                      <div className="relative">
-                        <input
-                          type="text"
-                          required
-                          inputMode="numeric"
-                          placeholder="3.500.000"
-                          value={libProdItem.price}
-                          onChange={(e) => handleUpdateLibProdField("price", e.target.value)}
-                          className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border text-xs font-black text-emerald-600 dark:text-emerald-400 font-mono text-right focus:ring-2 focus:ring-purple-500"
-                        />
-                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
-                          đ
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Giá gạch (Compare at price) */}
-                    <div className="w-full sm:w-32">
-                      <div className="relative">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          placeholder="Giá gạch..."
-                          value={libProdItem.compare_price}
-                          onChange={(e) => handleUpdateLibProdField("compare_price", e.target.value)}
-                          className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border text-xs text-neutral-400 dark:text-neutral-500 line-through font-mono text-right focus:ring-2 focus:ring-purple-500"
-                        />
-                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
-                          đ
-                        </span>
-                      </div>
-                    </div>
-
                     {/* Unit */}
-                    <div className="w-full sm:w-20">
+                    <div className="w-full sm:w-20 shrink-0">
                       <input
                         type="text"
                         placeholder="Đơn vị"
                         value={libProdItem.unit}
                         onChange={(e) => handleUpdateLibProdField("unit", e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-800 border text-xs text-neutral-600 dark:text-neutral-300 text-center"
+                        className="w-full px-2.5 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-600 dark:text-neutral-300 text-center outline-none"
                       />
+                    </div>
+                  </div>
+
+                  {/* Pricing Row: 3 Equal Columns */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-bold text-neutral-500">Giá bán *</span>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          required
+                          inputMode="numeric"
+                          placeholder="Nhập giá bán"
+                          value={libProdItem.price}
+                          onChange={(e) => handleUpdateLibProdField("price", e.target.value)}
+                          className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs font-black text-emerald-600 dark:text-emerald-400 font-mono text-right focus:ring-2 focus:ring-purple-500 outline-none"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
+                          đ
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-bold text-neutral-500">Giá gạch (khuyến mãi)</span>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="Không bắt buộc"
+                          value={libProdItem.compare_price}
+                          onChange={(e) => handleUpdateLibProdField("compare_price", e.target.value)}
+                          className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-400 dark:text-neutral-500 line-through font-mono text-right focus:ring-2 focus:ring-purple-500 outline-none"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
+                          đ
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-bold text-neutral-500">Giá vốn (nội bộ)</span>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="Tính lãi gộp"
+                          title="Giá vốn nội bộ để tính Lãi gộp (không hiện cho khách)"
+                          value={libProdItem.cost_price}
+                          onChange={(e) => handleUpdateLibProdField("cost_price", e.target.value)}
+                          className="w-full px-3 py-2 pr-7 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs font-bold text-neutral-800 dark:text-neutral-200 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 font-mono text-right focus:ring-2 focus:ring-purple-500 outline-none"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-neutral-400 font-semibold pointer-events-none">
+                          đ
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -3532,6 +4069,12 @@ function OffersContent() {
                   )}
                 </div>
 
+                {productFormError && (
+                  <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs font-semibold text-red-600 dark:text-red-400">
+                    {productFormError}
+                  </div>
+                )}
+
                 {/* Modal Actions Footer */}
                 <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-neutral-100 dark:border-neutral-800">
                   <button
@@ -3582,6 +4125,7 @@ function OffersContent() {
 
               <button
                 onClick={() => {
+                  setBankModalError(null);
                   setIsBankAccountsModalOpen(false);
                   setIsEditingBankAcc(false);
                   setEditingBankAccId(null);
@@ -3596,16 +4140,17 @@ function OffersContent() {
             <div className="p-6 overflow-y-auto flex-1 space-y-6">
               {isEditingBankAcc ? (
                 /* FORM ADD / EDIT BANK ACCOUNT */
-                <form onSubmit={handleSaveBankAccountForm} className="space-y-4">
+                <form onSubmit={handleSaveBankAccountForm} noValidate className="space-y-4">
                   {/* Select Bank */}
                   <div className="space-y-1">
                     <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">
                       Ngân hàng thụ hưởng: <span className="text-red-500">*</span>
                     </label>
-                    <select
+                    <DarkSelect
                       value={bankAccBin}
-                      onChange={(e) => {
-                        const bin = e.target.value;
+                      options={POPULAR_BANKS.map((b) => ({ value: b.bin, label: b.name }))}
+                      onChange={(bin) => {
+                        setBankModalError(null);
                         setBankAccBin(bin);
                         const b = POPULAR_BANKS.find((item) => item.bin === bin);
                         if (b) {
@@ -3613,14 +4158,7 @@ function OffersContent() {
                           setBankAccShortName(b.shortName);
                         }
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs font-bold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                    >
-                      {POPULAR_BANKS.map((b) => (
-                        <option key={b.bin} value={b.bin}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -3633,7 +4171,10 @@ function OffersContent() {
                         type="text"
                         required
                         value={bankAccNumber}
-                        onChange={(e) => setBankAccNumber(e.target.value.replace(/\s+/g, ""))}
+                        onChange={(e) => {
+                          setBankModalError(null);
+                          setBankAccNumber(e.target.value.replace(/\s+/g, ""));
+                        }}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-hidden tracking-wide"
                       />
                     </div>
@@ -3647,7 +4188,10 @@ function OffersContent() {
                         type="text"
                         required
                         value={bankAccHolder}
-                        onChange={(e) => setBankAccHolder(e.target.value.toUpperCase())}
+                        onChange={(e) => {
+                          setBankModalError(null);
+                          setBankAccHolder(e.target.value.toUpperCase());
+                        }}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs font-bold uppercase focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
                       />
                     </div>
@@ -3661,16 +4205,14 @@ function OffersContent() {
                           Mã VietQR thanh toán tự động
                         </span>
                         <p className="text-[11px] text-neutral-400">
-                          Hệ thống tự động sinh mã VietQR theo chuẩn Napas247, hoặc bạn có thể tải lên ảnh mã QR riêng.
+                          Hệ thống tự động sinh mã VietQR theo chuẩn Napas247 điền sẵn số tiền &amp; mã đơn.
                         </p>
                       </div>
                     </div>
 
                     <div className="flex flex-col sm:flex-row items-center gap-4">
                       <div className="w-32 h-32 rounded-2xl bg-white p-2 border border-neutral-200 shadow-xs flex items-center justify-center shrink-0">
-                        {bankAccQrImage ? (
-                          <img src={bankAccQrImage} alt="QR" className="w-full h-full object-contain" />
-                        ) : bankAccNumber ? (
+                        {bankAccNumber ? (
                           <img
                             src={`https://img.vietqr.io/image/${bankAccBin}-${bankAccNumber}-compact2.png?accountName=${encodeURIComponent(bankAccHolder)}`}
                             alt="VietQR"
@@ -3684,28 +4226,12 @@ function OffersContent() {
                         )}
                       </div>
 
-                      <div className="space-y-2 flex-1 text-xs">
-                        <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-50 text-neutral-700 dark:text-neutral-200 font-bold cursor-pointer shadow-xs transition-all">
-                          <Upload className="w-4 h-4 text-blue-600" />
-                          <span>Tải ảnh mã QR riêng (tùy chọn)</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={handleCustomQrUpload}
-                            className="hidden"
-                          />
-                        </label>
-                        {bankAccQrImage && (
-                          <button
-                            type="button"
-                            onClick={() => setBankAccQrImage("")}
-                            className="block text-red-500 hover:underline text-[11px]"
-                          >
-                            Xóa ảnh QR riêng (dùng VietQR tự động)
-                          </button>
-                        )}
-                        <p className="text-[10px] text-neutral-400">
-                          Định dạng hỗ trợ: JPG, PNG. Ảnh sẽ được tự động tối ưu hóa hiển thị sắc nét.
+                      <div className="space-y-1 flex-1 text-xs">
+                        <p className="font-bold text-neutral-800 dark:text-neutral-100 text-xs">
+                          Xem trước mã VietQR tự động
+                        </p>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Quét thử bằng app ngân hàng để kiểm tra đúng tên &amp; số tài khoản trước khi lưu.
                         </p>
                       </div>
                     </div>
@@ -3729,12 +4255,22 @@ function OffersContent() {
                     </div>
                   </label>
 
+                  {bankModalError && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/80 text-xs font-bold text-red-700 dark:text-red-300"
+                    >
+                      {bankModalError}
+                    </div>
+                  )}
+
                   {/* Form Footer Buttons */}
                   <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-neutral-100 dark:border-neutral-800">
                     {paymentAccounts.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
+                          setBankModalError(null);
                           setIsEditingBankAcc(false);
                           setEditingBankAccId(null);
                         }}
@@ -3754,6 +4290,14 @@ function OffersContent() {
               ) : (
                 /* ACCOUNTS LIST VIEW */
                 <div className="space-y-4">
+                  {bankModalError && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/80 text-xs font-bold text-red-700 dark:text-red-300"
+                    >
+                      {bankModalError}
+                    </div>
+                  )}
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-neutral-600 dark:text-neutral-400">
                       Tài khoản đang hoạt động:

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Users,
   Building,
@@ -13,15 +13,145 @@ import {
   Plus,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
+import { PhoneNormalizationService } from "@/lib/auth/phone";
 import { formatVND, formatDateTime } from "@/lib/utils";
-import { PartyType } from "@/types";
+import { BusinessParty, PartyType } from "@/types";
 
 export default function BusinessPartiesPage() {
-  const { parties } = useCommerceStore();
+  const { parties, orders, store, currentContext } = useCommerceStore();
   const [activeTab, setActiveTab] = useState<"ALL" | PartyType>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
-  const filteredParties = parties.filter((p) => {
+  const mergedParties = useMemo(() => {
+    const getPhoneKey = (phone: string, fallbackId: string) => {
+      const trimmed = (phone || "").trim();
+      if (!trimmed) return `id:${fallbackId}`;
+      return PhoneNormalizationService.normalize(trimmed) || trimmed;
+    };
+
+    const partyMap = new Map<string, BusinessParty>();
+    for (const p of parties) {
+      const key = getPhoneKey(p.phone, p.id);
+      if (!partyMap.has(key)) {
+        partyMap.set(key, { ...p });
+      }
+    }
+
+    const relevantOrders = orders.filter((order) => {
+      if (!order.customer_phone && !order.customer_name) return false;
+      if (currentContext?.context_type === "ORGANIZATION") {
+        return (
+          order.organization_id === currentContext.actor_id ||
+          (Boolean(store?.id) && order.store_id === store.id)
+        );
+      }
+      return true;
+    });
+
+    const orderAggMap = new Map<
+      string,
+      {
+        total_orders: number;
+        total_spent: number;
+        last_interacted_at?: string;
+        name: string;
+        phone: string;
+        email?: string;
+        full_address?: string;
+        organization_id: string;
+        created_at: string;
+        updated_at: string;
+      }
+    >();
+
+    for (const order of relevantOrders) {
+      const key = getPhoneKey(order.customer_phone, order.id);
+      const interactedAt = order.updated_at || order.created_at;
+      const spentDelta = order.order_status !== "CANCELLED" ? order.total_amount || 0 : 0;
+      const existingAgg = orderAggMap.get(key);
+
+      if (!existingAgg) {
+        orderAggMap.set(key, {
+          total_orders: 1,
+          total_spent: spentDelta,
+          last_interacted_at: interactedAt,
+          name: order.customer_name || "Khách hàng",
+          phone: order.customer_phone || "",
+          email: order.customer_email,
+          full_address: order.shipping_address?.full_address,
+          organization_id: order.organization_id || store?.organization_id || currentContext?.actor_id || "",
+          created_at: order.created_at,
+          updated_at: interactedAt,
+        });
+      } else {
+        existingAgg.total_orders += 1;
+        existingAgg.total_spent += spentDelta;
+        if (interactedAt && (!existingAgg.last_interacted_at || interactedAt > existingAgg.last_interacted_at)) {
+          existingAgg.last_interacted_at = interactedAt;
+          existingAgg.updated_at = interactedAt;
+        }
+        if ((!existingAgg.name || existingAgg.name === "Khách hàng") && order.customer_name) {
+          existingAgg.name = order.customer_name;
+        }
+        if (!existingAgg.email && order.customer_email) {
+          existingAgg.email = order.customer_email;
+        }
+        if (!existingAgg.full_address && order.shipping_address?.full_address) {
+          existingAgg.full_address = order.shipping_address.full_address;
+        }
+      }
+    }
+
+    for (const [key, agg] of orderAggMap.entries()) {
+      const existingParty = partyMap.get(key);
+      if (existingParty) {
+        const latestInteraction =
+          agg.last_interacted_at &&
+          (!existingParty.last_interacted_at || agg.last_interacted_at > existingParty.last_interacted_at)
+            ? agg.last_interacted_at
+            : existingParty.last_interacted_at;
+        partyMap.set(key, {
+          ...existingParty,
+          email: existingParty.email || agg.email,
+          addresses:
+            existingParty.addresses && existingParty.addresses.length > 0
+              ? existingParty.addresses
+              : agg.full_address
+                ? [{ id: `addr_${key}`, label: "Giao hàng", full_address: agg.full_address, is_default: true }]
+                : existingParty.addresses,
+          total_orders: Math.max(existingParty.total_orders || 0, agg.total_orders),
+          total_spent: Math.max(existingParty.total_spent || 0, agg.total_spent),
+          last_interacted_at: latestInteraction,
+        });
+      } else {
+        partyMap.set(key, {
+          id: `party_order_${key}`,
+          organization_id: agg.organization_id,
+          type: "CUSTOMER",
+          name: agg.name,
+          phone: agg.phone,
+          email: agg.email,
+          addresses: agg.full_address
+            ? [{ id: `addr_${key}`, label: "Giao hàng", full_address: agg.full_address, is_default: true }]
+            : undefined,
+          total_orders: agg.total_orders,
+          total_spent: agg.total_spent,
+          total_quotations: 0,
+          last_interacted_at: agg.last_interacted_at,
+          created_at: agg.created_at,
+          updated_at: agg.updated_at,
+        });
+      }
+    }
+
+    return Array.from(partyMap.values()).sort((a, b) => {
+      const timeA = a.last_interacted_at || a.updated_at || a.created_at || "";
+      const timeB = b.last_interacted_at || b.updated_at || b.created_at || "";
+      return timeB.localeCompare(timeA);
+    });
+  }, [parties, orders, store?.id, store?.organization_id, currentContext?.actor_id, currentContext?.context_type]);
+
+  const filteredParties = mergedParties.filter((p) => {
     const matchTab = activeTab === "ALL" || p.type === activeTab;
     const matchSearch =
       p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -55,7 +185,7 @@ export default function BusinessPartiesPage() {
                   : "text-neutral-500 hover:text-neutral-900"
               }`}
             >
-              {tab === "ALL" && `Tất cả (${parties.length})`}
+              {tab === "ALL" && `Tất cả (${mergedParties.length})`}
               {tab === "CUSTOMER" && `Khách mua`}
               {tab === "SUPPLIER" && `Nhà cung cấp`}
               {tab === "BOTH" && `Hai chiều`}

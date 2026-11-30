@@ -12,14 +12,14 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Thiếu token mời đánh giá." }, { status: 400 });
     }
 
-    const invitation = ServerDbManager.getReviewInvitationByToken(token);
+    const db = await ServerDbManager.getDbAsync();
+    const invitation = (db.reviewInvitations || []).find((inv) => inv.secure_token_hash === token || inv.secure_token_hash === `tok_${token}`) || null;
     if (!invitation) {
       return NextResponse.json({ success: false, error: "Không tìm thấy lời mời đánh giá hợp lệ." }, { status: 404 });
     }
 
-    const db = ServerDbManager.getDb();
     const order = db.orders.find((o) => o.id === invitation.order_id || (invitation.order_number && o.order_number === invitation.order_number));
-    const allReviews = ServerDbManager.getAllReviews();
+    const allReviews = db.reviews || [];
 
     const eligibility = ReviewEligibilityService.checkGuestEligibility({
       invitation,

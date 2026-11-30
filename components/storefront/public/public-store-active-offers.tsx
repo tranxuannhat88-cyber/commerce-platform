@@ -38,10 +38,18 @@ export function PublicStoreActiveOffers({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
         {offers.map((offer) => {
-          const isCatalog = offer.offer_structure === "MENU_CATALOG" || (offer.items && offer.items.length > 1);
+          const isCombo = Boolean(offer.is_combo && offer.items && offer.items.length > 0);
+          const isCatalog = !isCombo && (offer.offer_structure === "MENU_CATALOG" || (offer.items && offer.items.length > 1));
+          const itemPrices = (offer.items || [])
+            .map((it) => Number(it.price) || 0)
+            .filter((p) => p > 0);
+          const minCatalogPrice =
+            isCatalog && itemPrices.length > 0 ? Math.min(...itemPrices) : offer.price;
           const displayImage = offer.image_url || (offer.items && offer.items.length > 0 && offer.items[0].image_url);
           const offerHref = `/${storeSlug}/o/${offer.slug}`;
           const itemCount = offer.items?.length || 1;
+          const comboOriginal = offer.combo_original_total || offer.compare_at_price;
+          const comboDiscountPct = Number(offer.combo_discount_percent || 0);
 
           return (
             <Link
@@ -67,7 +75,19 @@ export function PublicStoreActiveOffers({
 
                   {/* Badges */}
                   <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-                    {isCatalog ? (
+                    {isCombo ? (
+                      <>
+                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-purple-700 text-white backdrop-blur-md flex items-center gap-1 shadow-xs">
+                          <ListOrdered className="w-3 h-3" />
+                          <span>COMBO ({itemCount} SP)</span>
+                        </span>
+                        {comboDiscountPct > 0 && (
+                          <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-rose-600 text-white shadow-xs">
+                            -{comboDiscountPct}%
+                          </span>
+                        )}
+                      </>
+                    ) : isCatalog ? (
                       <span className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-[#007C73] text-white backdrop-blur-md flex items-center gap-1 shadow-xs">
                         <ListOrdered className="w-3 h-3" />
                         <span>OFFER ({itemCount} MỤC)</span>
@@ -86,16 +106,20 @@ export function PublicStoreActiveOffers({
                     {offer.name}
                   </h3>
 
-                  <div className="flex items-baseline gap-2">
+                  <div className="flex items-baseline gap-2 flex-wrap">
                     <span className="text-base sm:text-lg font-black" style={{ color: brandColor }}>
-                      {isCatalog ? `Từ ${formatVND(offer.price)}` : formatVND(offer.price)}
+                      {isCombo ? formatVND(offer.price) : isCatalog ? `Từ ${formatVND(minCatalogPrice)}` : formatVND(offer.price)}
                     </span>
-                    {offer.compare_at_price && (
+                    {isCombo && comboOriginal && comboOriginal > offer.price ? (
+                      <span className="text-xs text-neutral-400 line-through">
+                        {formatVND(comboOriginal)}
+                      </span>
+                    ) : offer.compare_at_price ? (
                       <span className="text-xs text-neutral-400 line-through">
                         {formatVND(offer.compare_at_price)}
                       </span>
-                    )}
-                    {offer.service_unit && (
+                    ) : null}
+                    {offer.service_unit && !isCombo && (
                       <span className="text-xs text-neutral-400">/{offer.service_unit}</span>
                     )}
                   </div>

@@ -1,6 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { DarkSelect } from "@/components/shared/dark-select";
+import { getSafeCurrentPosition } from "@/lib/client/safe-geolocation";
+
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import {
   Store as StoreIcon,
@@ -14,7 +17,9 @@ import {
   ShieldCheck,
   Plus,
   Trash2,
+  Pencil,
   CheckCircle2,
+  AlertCircle,
   FileText,
   Landmark,
   ArrowRight,
@@ -23,12 +28,17 @@ import {
   Share2,
   Sliders,
   Palette,
+  MapPin,
+  Navigation,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
+import { slugify } from "@/lib/utils";
+import { VIETNAM_PROVINCES } from "@/lib/vietnam-locations";
 import { CopyButton } from "@/components/shared/copy-button";
 import { QRModal } from "@/components/shared/qr-modal";
 import { AppUrlService } from "@/lib/services/url";
 import {
+  ActorPaymentAccount,
   PaymentMethodType,
   FulfillmentMethodType,
   StorePaymentSettings,
@@ -37,6 +47,15 @@ import {
 } from "@/types";
 import { PaymentSettingsService } from "@/lib/services/payment-settings-service";
 import { FulfillmentService } from "@/lib/services/fulfillment-service";
+
+const BANK_OPTIONS = [
+  { bin: "970422", shortName: "MBBank", name: "Ngân Hàng TMCP Quân Đội (MBBank)", label: "MBBank (Ngân Hàng Quân Đội)" },
+  { bin: "970436", shortName: "Vietcombank", name: "Ngân Hàng TMCP Ngoại Thương Việt Nam (Vietcombank)", label: "Vietcombank (Ngoại Thương Việt Nam)" },
+  { bin: "970407", shortName: "Techcombank", name: "Ngân Hàng TMCP Kỹ Thương Việt Nam (Techcombank)", label: "Techcombank (Kỹ Thương)" },
+  { bin: "970415", shortName: "VietinBank", name: "Ngân Hàng TMCP Công Thương Việt Nam (VietinBank)", label: "VietinBank (Công Thương)" },
+  { bin: "970418", shortName: "BIDV", name: "Ngân Hàng TMCP Đầu Tư & Phát Triển (BIDV)", label: "BIDV (Đầu Tư & Phát Triển)" },
+  { bin: "970405", shortName: "Agribank", name: "Ngân Hàng Nông Nghiệp & Phát Triển Nông Thôn (Agribank)", label: "Agribank (Nông Nghiệp)" },
+] as const;
 
 type ActiveTab =
   | "INFO"
@@ -50,9 +69,11 @@ export default function StoreSettingsPage() {
     store,
     organization,
     currentContext,
+    personalActor,
     updateStore,
     paymentAccounts,
     addPaymentAccount,
+    updatePaymentAccount,
     deletePaymentAccount,
     setDefaultPaymentAccount,
   } = useCommerceStore();
@@ -79,7 +100,23 @@ export default function StoreSettingsPage() {
   const [newAccShortName, setNewAccShortName] = useState("MBBank");
   const [newAccNumber, setNewAccNumber] = useState("");
   const [newAccName, setNewAccName] = useState("");
+  const [newAccQrUrl, setNewAccQrUrl] = useState("");
   const [newAccIsDefault, setNewAccIsDefault] = useState(false);
+
+  // Tab 4: Edit Payment Account Modal
+  const [editingAccount, setEditingAccount] = useState<ActorPaymentAccount | null>(null);
+  const [editAccBankBin, setEditAccBankBin] = useState("970422");
+  const [editAccBankName, setEditAccBankName] = useState("Ngân Hàng TMCP Quân Đội (MBBank)");
+  const [editAccShortName, setEditAccShortName] = useState("MBBank");
+  const [editAccNumber, setEditAccNumber] = useState("");
+  const [editAccName, setEditAccName] = useState("");
+  const [editAccQrUrl, setEditAccQrUrl] = useState("");
+  const [editAccIsDefault, setEditAccIsDefault] = useState(false);
+  const [isSavingAccount, setIsSavingAccount] = useState(false);
+  const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
+  const savingAccountRef = useRef(false);
+  const [accountModalError, setAccountModalError] = useState<string | null>(null);
+  const [accountFeedback, setAccountFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Tab 5: Fulfillment State
   const [fulfillmentSettings, setFulfillmentSettings] = useState<StoreFulfillmentSettings>(
@@ -87,92 +124,352 @@ export default function StoreSettingsPage() {
   );
 
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [storeProvince, setStoreProvince] = useState<string>(store.public_settings?.province || "");
+  const [storeLat, setStoreLat] = useState<number | undefined>(store.public_settings?.latitude);
+  const [storeLng, setStoreLng] = useState<number | undefined>(store.public_settings?.longitude);
+  const [isLocatingStore, setIsLocatingStore] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const lastHydratedStoreKeyRef = useRef<string>("");
   const [showQR, setShowQR] = useState(false);
 
   const storeUrl = AppUrlService.getStoreUrl(slug);
 
-  // Synchronize with store updates
+  const storeSnapshotKey = (s: typeof store) =>
+    JSON.stringify({
+      id: s.id,
+      updated_at: s.updated_at,
+      store_name: s.store_name,
+      slug: s.slug,
+      description: s.description,
+      phone: s.phone,
+      email: s.email,
+      address: s.address,
+      province: s.public_settings?.province,
+      lat: s.public_settings?.latitude,
+      lng: s.public_settings?.longitude,
+      pay: s.advanced_payment_settings,
+      ff: s.advanced_fulfillment_settings,
+      ship: s.shipping_settings,
+    });
+
+  // Synchronize with store updates only when not dirty
   useEffect(() => {
-    if (store) {
-      if (store.store_name) setStoreName(store.store_name);
-      if (store.slug) setSlug(store.slug);
-      if (store.description) setDescription(store.description);
-      if (store.phone) setPhone(store.phone);
-      if (store.email) setEmail(store.email);
-      if (store.address) setAddress(store.address);
-      if (store.advanced_payment_settings) {
-        setPaymentSettings(store.advanced_payment_settings);
-      }
-      if (store.advanced_fulfillment_settings) {
-        setFulfillmentSettings(store.advanced_fulfillment_settings);
-      }
+    if (!store || isDirty) return;
+    const key = storeSnapshotKey(store);
+    if (key === lastHydratedStoreKeyRef.current) return;
+    lastHydratedStoreKeyRef.current = key;
+    if (store.store_name !== undefined) setStoreName(store.store_name || "");
+    if (store.slug !== undefined) setSlug(store.slug || "");
+    if (store.description !== undefined) setDescription(store.description || "");
+    if (store.phone !== undefined) setPhone(store.phone || "");
+    if (store.email !== undefined) setEmail(store.email || "");
+    if (store.address !== undefined) setAddress(store.address || "");
+    setStoreProvince(store.public_settings?.province || "");
+    setStoreLat(store.public_settings?.latitude);
+    setStoreLng(store.public_settings?.longitude);
+    if (store.advanced_payment_settings) {
+      setPaymentSettings(store.advanced_payment_settings);
+    } else {
+      setPaymentSettings(PaymentSettingsService.getStorePaymentSettings(store));
     }
-  }, [store]);
+    if (store.advanced_fulfillment_settings) {
+      setFulfillmentSettings(store.advanced_fulfillment_settings);
+    } else {
+      setFulfillmentSettings(FulfillmentService.getStoreFulfillmentSettings(store));
+    }
+  }, [store, isDirty]);
 
   const handleStoreNameChange = (val: string) => {
+    if (savingRef.current) return;
+    setIsDirty(true);
+    setSavedSuccess(false);
     setStoreName(val);
-    const autoOldSlug = storeName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const autoOldSlug = slugify(storeName);
     if (!slug || slug === autoOldSlug) {
-      setSlug(val.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""));
+      setSlug(slugify(val));
     }
   };
 
-  const handleSaveAll = (e: React.FormEvent) => {
+  const handleSaveAll = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsDirty(true);
+    setSavedSuccess(false);
+    setSaveError(null);
+    setIsSaving(true);
 
-    const cleanSlug =
-      slug.trim() ||
-      storeName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") ||
-      "my-store";
+    const trimmedName = storeName.trim();
+    const cleanSlug = slugify(slug.trim());
+    if (!trimmedName || !cleanSlug) {
+      savingRef.current = false;
+      setIsSaving(false);
+      setSavedSuccess(false);
+      setSaveError("Vui lòng nhập đầy đủ Tên cửa hàng và Đường dẫn (slug) hợp lệ.");
+      return;
+    }
 
-    updateStore({
-      store_name: storeName.trim(),
-      slug: cleanSlug,
-      description: description.trim(),
-      phone: phone.trim(),
-      email: email.trim(),
-      address: address.trim(),
-      advanced_payment_settings: paymentSettings,
-      advanced_fulfillment_settings: fulfillmentSettings,
-      fulfillment_settings: fulfillmentSettings,
-    });
+    try {
+      const thresholdVal = Number(fulfillmentSettings.free_shipping_threshold || 0);
+      const hasFreeThreshold = Number.isFinite(thresholdVal) && thresholdVal > 0;
+      const normalizedFulfillmentSettings: StoreFulfillmentSettings = {
+        ...fulfillmentSettings,
+        free_shipping_threshold: hasFreeThreshold ? thresholdVal : 0,
+        enable_free_threshold: hasFreeThreshold,
+        fee_rule_type:
+          fulfillmentSettings.fee_rule_type === "FREE" ||
+          fulfillmentSettings.fee_rule_type === "QUOTE_LATER" ||
+          fulfillmentSettings.fee_rule_type === "ZONE"
+            ? fulfillmentSettings.fee_rule_type
+            : hasFreeThreshold
+            ? "FREE_THRESHOLD"
+            : "FIXED",
+      };
 
-    setSlug(cleanSlug);
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3500);
-  };
-
-  const handleCreateAccount = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newAccNumber || !newAccName) return;
-
-    const acc = addPaymentAccount({
-      actor_id: organization.id,
-      actor_type: "ORGANIZATION",
-      bank_bin: newAccBankBin,
-      bank_name: newAccBankName,
-      bank_short_name: newAccShortName,
-      account_number: newAccNumber.trim(),
-      account_name: newAccName.trim().toUpperCase(),
-      qr_template: "compact",
-      is_default: newAccIsDefault,
-      verification_status: "VERIFIED",
-    });
-
-    if (newAccIsDefault) {
-      setPaymentSettings({
-        ...paymentSettings,
-        default_payment_account_id: acc.id,
+      const saved = await updateStore({
+        store_name: storeName.trim(),
+        slug: cleanSlug,
+        description: description.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        address: address.trim(),
+        public_settings: {
+          ...(store.public_settings || {
+            show_logo: true,
+            show_description: true,
+            show_region: true,
+            show_full_address: true,
+            show_business_phone: true,
+            show_business_email: false,
+            show_website: true,
+            show_products: true,
+            show_services: true,
+            show_active_offers: true,
+            show_policies: true,
+            show_reputation: true,
+          }),
+          province: storeProvince || undefined,
+          latitude: storeLat,
+          longitude: storeLng,
+        },
+        advanced_payment_settings: paymentSettings,
+        advanced_fulfillment_settings: normalizedFulfillmentSettings,
+        fulfillment_settings: normalizedFulfillmentSettings,
       });
+      lastHydratedStoreKeyRef.current = storeSnapshotKey(saved);
+      setSlug(saved.slug || cleanSlug);
+      setIsDirty(false);
+      setSaveError(null);
+      setSavedSuccess(true);
+    } catch (err) {
+      setSavedSuccess(false);
+      setSaveError(err instanceof Error ? err.message : "Không thể lưu cấu hình cửa hàng lên máy chủ.");
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+    }
+  };
+
+  const normalizeHolderName = (raw: string): string =>
+    raw
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .replace(/Đ/g, "D")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toUpperCase();
+
+  const validateAccountForm = ({
+    bankBin,
+    rawNumber,
+    rawName,
+    excludeId,
+  }: {
+    bankBin: string;
+    rawNumber: string;
+    rawName: string;
+    excludeId?: string;
+  }): { ok: true; accountNumber: string; accountName: string } | { ok: false; error: string } => {
+    const cleanNumber = rawNumber.trim();
+    const cleanName = normalizeHolderName(rawName);
+    if (!cleanNumber && !cleanName) {
+      return { ok: false, error: "Vui lòng nhập đầy đủ Số tài khoản ngân hàng và Tên chủ tài khoản." };
+    }
+    if (!cleanNumber) {
+      return { ok: false, error: "Vui lòng nhập Số tài khoản ngân hàng." };
+    }
+    if (!/^\d{6,20}$/.test(cleanNumber)) {
+      return {
+        ok: false,
+        error: "Số tài khoản ngân hàng phải gồm 6–20 chữ số (không chứa chữ, dấu cách hoặc ký tự có dấu).",
+      };
+    }
+    if (!cleanName) {
+      return { ok: false, error: "Vui lòng nhập Tên chủ tài khoản." };
+    }
+    if (cleanName.length < 2) {
+      return { ok: false, error: "Tên chủ tài khoản tối thiểu 2 ký tự." };
+    }
+    const existingTarget = excludeId ? paymentAccounts.find((a) => a.id === excludeId) : undefined;
+    const bankOrNumberUnchanged =
+      Boolean(existingTarget) &&
+      existingTarget!.bank_bin === bankBin &&
+      existingTarget!.account_number.trim() === cleanNumber;
+    const isDuplicate =
+      !bankOrNumberUnchanged &&
+      paymentAccounts.some(
+        (a) => a.id !== excludeId && a.bank_bin === bankBin && a.account_number.trim() === cleanNumber
+      );
+    if (isDuplicate) {
+      return { ok: false, error: "Tài khoản ngân hàng này đã tồn tại trong danh sách." };
+    }
+    return { ok: true, accountNumber: cleanNumber, accountName: cleanName };
+  };
+
+  const handleCreateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingAccountRef.current || isSavingAccount) return;
+
+    const validation = validateAccountForm({
+      bankBin: newAccBankBin,
+      rawNumber: newAccNumber,
+      rawName: newAccName,
+    });
+    if (!validation.ok) {
+      setAccountModalError(validation.error);
+      return;
     }
 
-    setNewAccNumber("");
-    setNewAccName("");
-    setNewAccIsDefault(false);
-    setShowAddAccountModal(false);
+    savingAccountRef.current = true;
+    setIsSavingAccount(true);
+    setAccountModalError(null);
+    setAccountFeedback(null);
+    setSaveError(null);
+    try {
+      const resolvedActorId =
+        store.owner_actor_id ||
+        store.organization_id ||
+        (currentContext.actor_id && currentContext.actor_id !== "actor_empty" ? currentContext.actor_id : "") ||
+        (personalActor.id && personalActor.id !== "actor_empty" ? personalActor.id : "") ||
+        organization.id;
+      const acc = await addPaymentAccount({
+        actor_id: resolvedActorId,
+        actor_type: currentContext.context_type === "ORGANIZATION" ? "ORGANIZATION" : "PERSONAL",
+        bank_bin: newAccBankBin,
+        bank_name: newAccBankName,
+        bank_short_name: newAccShortName,
+        account_number: validation.accountNumber,
+        account_name: validation.accountName,
+        qr_image_url: newAccQrUrl || undefined,
+        qr_template: "compact",
+        is_default: newAccIsDefault,
+        verification_status: "UNVERIFIED",
+      });
+
+      if (acc.is_default) {
+        setPaymentSettings((prev) => ({
+          ...prev,
+          default_payment_account_id: acc.id,
+        }));
+      }
+
+      setNewAccNumber("");
+      setNewAccName("");
+      setNewAccQrUrl("");
+      setNewAccIsDefault(false);
+      setShowAddAccountModal(false);
+      setAccountFeedback({
+        type: "success",
+        message: `Đã thêm tài khoản ${newAccShortName} • ${validation.accountNumber} thành công!`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Không thể lưu tài khoản thanh toán.";
+      setAccountModalError(msg);
+      setSaveError(msg);
+    } finally {
+      savingAccountRef.current = false;
+      setIsSavingAccount(false);
+    }
+  };
+
+  const handleOpenEditAccount = (acc: ActorPaymentAccount) => {
+    setSaveError(null);
+    setAccountModalError(null);
+    setAccountFeedback(null);
+    setEditingAccount(acc);
+    setEditAccBankBin(acc.bank_bin);
+    setEditAccBankName(acc.bank_name);
+    setEditAccShortName(acc.bank_short_name);
+    setEditAccNumber(acc.account_number);
+    setEditAccName(acc.account_name);
+    setEditAccQrUrl(acc.qr_image_url || "");
+    setEditAccIsDefault(
+      paymentSettings.default_payment_account_id === acc.id ||
+        (!paymentSettings.default_payment_account_id && acc.is_default)
+    );
+  };
+
+  const handleUpdateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAccount || savingAccountRef.current || isSavingAccount) return;
+
+    const validation = validateAccountForm({
+      bankBin: editAccBankBin,
+      rawNumber: editAccNumber,
+      rawName: editAccName,
+      excludeId: editingAccount.id,
+    });
+    if (!validation.ok) {
+      setAccountModalError(validation.error);
+      return;
+    }
+
+    savingAccountRef.current = true;
+    setAccountModalError(null);
+    setAccountFeedback(null);
+    setSaveError(null);
+    setIsSavingAccount(true);
+    try {
+      await updatePaymentAccount(editingAccount.id, {
+        bank_bin: editAccBankBin,
+        bank_name: editAccBankName,
+        bank_short_name: editAccShortName,
+        account_number: validation.accountNumber,
+        account_name: validation.accountName,
+        qr_image_url: editAccQrUrl || undefined,
+        is_default: editAccIsDefault,
+      });
+
+      if (editAccIsDefault) {
+        setPaymentSettings((prev) => ({
+          ...prev,
+          default_payment_account_id: editingAccount.id,
+        }));
+      }
+
+      setEditingAccount(null);
+      setAccountFeedback({
+        type: "success",
+        message: `Đã cập nhật tài khoản ${editAccShortName} • ${validation.accountNumber} thành công!`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Không thể cập nhật tài khoản thanh toán.";
+      setAccountModalError(msg);
+      setSaveError(msg);
+    } finally {
+      savingAccountRef.current = false;
+      setIsSavingAccount(false);
+    }
   };
 
   const togglePaymentMethod = (method: PaymentMethodType) => {
+    if (savingRef.current) return;
+    setIsDirty(true);
+    setSavedSuccess(false);
     const isCurrentlyEnabled = paymentSettings.enabled_methods.includes(method);
     const newEnabled = isCurrentlyEnabled
       ? paymentSettings.enabled_methods.filter((m) => m !== method)
@@ -185,6 +482,9 @@ export default function StoreSettingsPage() {
   };
 
   const toggleFulfillmentMethod = (method: FulfillmentMethodType) => {
+    if (savingRef.current) return;
+    setIsDirty(true);
+    setSavedSuccess(false);
     const isCurrentlyEnabled = fulfillmentSettings.enabled_methods.includes(method);
     const newEnabled = isCurrentlyEnabled
       ? fulfillmentSettings.enabled_methods.filter((m) => m !== method)
@@ -240,6 +540,12 @@ export default function StoreSettingsPage() {
           </Link>
         </div>
       </div>
+
+      {saveError && (
+        <div role="alert" className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-bold flex items-center gap-2">
+          <span>Lỗi lưu cấu hình: {saveError}</span>
+        </div>
+      )}
 
       {savedSuccess && (
         <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center gap-2 animate-in fade-in">
@@ -317,7 +623,8 @@ export default function StoreSettingsPage() {
       </div>
 
       {/* FORM TABS: INFO, PAYMENT METHODS, PAYMENT ACCOUNTS, FULFILLMENT, POLICIES */}
-      <form onSubmit={handleSaveAll} className="space-y-6">
+      <form onSubmit={handleSaveAll} onChangeCapture={() => { if (savingRef.current) return; setIsDirty(true); setSavedSuccess(false); }} className="space-y-6">
+        <fieldset disabled={isSaving} className="space-y-6 disabled:opacity-75">
         {/* TAB 1: STORE BASIC INFO */}
         {activeTab === "INFO" && (
           <div className="space-y-6 animate-in fade-in">
@@ -407,7 +714,7 @@ export default function StoreSettingsPage() {
                       rows={2}
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-xs"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-xs resize-none"
                     />
                   </div>
 
@@ -454,6 +761,71 @@ export default function StoreSettingsPage() {
                     <p className="text-[10px] text-neutral-400 mt-1">
                       Thông tin này có thể được hiển thị cho khách hàng trên Trang cửa hàng.
                     </p>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                      Tỉnh / Thành phố
+                    </label>
+                    <DarkSelect
+                      value={storeProvince}
+                      options={[
+                        { value: "", label: "-- Chọn Tỉnh / Thành phố --" },
+                        ...VIETNAM_PROVINCES.map((prov) => ({ value: prov.code, label: prov.name })),
+                      ]}
+                      onChange={(val) => {
+                        setStoreProvince(val);
+                        setIsDirty(true);
+                        setSavedSuccess(false);
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                      Xác nhận vị trí cửa hàng
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isLocatingStore}
+                        onClick={async () => {
+                          setSaveError(null);
+                          setIsLocatingStore(true);
+                          try {
+                            const { lat, lng } = await getSafeCurrentPosition({ enableHighAccuracy: false, timeout: 10000 });
+                            setStoreLat(lat);
+                            setStoreLng(lng);
+                            try {
+                              const res = await fetch(`/api/location/reverse?lat=${lat}&lng=${lng}`, { cache: "no-store" });
+                              const data = res.ok ? await res.json() : null;
+                              if (data?.success) {
+                                if (data.address && !address.trim()) setAddress(String(data.address));
+                                if (data.province_code) setStoreProvince(String(data.province_code));
+                              }
+                            } catch {
+                              // ignore reverse geocode errors
+                            }
+                            setIsDirty(true);
+                            setSavedSuccess(false);
+                          } catch {
+                            setSaveError("Không thể lấy vị trí. Vui lòng cấp quyền vị trí cho trình duyệt.");
+                          } finally {
+                            setIsLocatingStore(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-[#E6F7F4] dark:hover:bg-teal-950/40 border border-neutral-200 dark:border-neutral-700 text-xs font-bold text-neutral-800 dark:text-neutral-200 cursor-pointer disabled:opacity-50"
+                      >
+                        <Navigation className="w-3.5 h-3.5 text-[#00A88F]" />
+                        <span>{isLocatingStore ? "Đang lấy vị trí..." : "Lấy vị trí"}</span>
+                      </button>
+                      {typeof storeLat === "number" && typeof storeLng === "number" && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          <MapPin className="w-3.5 h-3.5" />
+                          Đã xác nhận vị trí
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -602,27 +974,28 @@ export default function StoreSettingsPage() {
                     {paymentSettings.enabled_methods.includes("PAY_LATER") && (
                       <div className="pt-2 border-t border-neutral-200/60 dark:border-neutral-700/60 flex items-center gap-3">
                         <span className="text-neutral-600 dark:text-neutral-400">Kỳ hạn công nợ mặc định:</span>
-                        <select
+                        <DarkSelect
                           value={paymentSettings.method_configs.PAY_LATER?.pay_later_terms || "NET_30"}
-                          onChange={(e) =>
+                          className="w-56"
+                          options={[
+                            { value: "NET_7", label: "NET 7 (Trong vòng 7 ngày)" },
+                            { value: "NET_15", label: "NET 15 (Trong vòng 15 ngày)" },
+                            { value: "NET_30", label: "NET 30 (Trong vòng 30 ngày)" },
+                            { value: "NET_45", label: "NET 45 (Trong vòng 45 ngày)" },
+                          ]}
+                          onChange={(val) =>
                             setPaymentSettings({
                               ...paymentSettings,
                               method_configs: {
                                 ...paymentSettings.method_configs,
                                 PAY_LATER: {
                                   ...paymentSettings.method_configs.PAY_LATER,
-                                  pay_later_terms: e.target.value as any,
+                                  pay_later_terms: val as any,
                                 },
                               },
                             })
                           }
-                          className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-bold bg-white dark:bg-neutral-900"
-                        >
-                          <option value="NET_7">NET 7 (Trong vòng 7 ngày)</option>
-                          <option value="NET_15">NET 15 (Trong vòng 15 ngày)</option>
-                          <option value="NET_30">NET 30 (Trong vòng 30 ngày)</option>
-                          <option value="NET_45">NET 45 (Trong vòng 45 ngày)</option>
-                        </select>
+                        />
                       </div>
                     )}
                   </div>
@@ -648,13 +1021,39 @@ export default function StoreSettingsPage() {
 
                   <button
                     type="button"
-                    onClick={() => setShowAddAccountModal(true)}
+                    onClick={() => {
+                      setAccountModalError(null);
+                      setAccountFeedback(null);
+                      setNewAccNumber("");
+                      setNewAccName("");
+                      setNewAccQrUrl("");
+                      setNewAccIsDefault(false);
+                      setShowAddAccountModal(true);
+                    }}
                     className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition-all self-start sm:self-auto cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
                     <span>Thêm Tài Khoản Ngân Hàng</span>
                   </button>
                 </div>
+
+                {accountFeedback && (
+                  <div
+                    role="status"
+                    className={`p-3 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
+                      accountFeedback.type === "success"
+                        ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300"
+                        : "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300"
+                    }`}
+                  >
+                    {accountFeedback.type === "success" ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{accountFeedback.message}</span>
+                  </div>
+                )}
 
                 {/* Accounts List */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -683,59 +1082,157 @@ export default function StoreSettingsPage() {
                                   Mặc định Store
                                 </span>
                               )}
-                              <span className="px-2 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold flex items-center gap-0.5">
-                                <ShieldCheck className="w-3 h-3" />
-                                <span>Đã Xác Thực</span>
-                              </span>
+                              {acc.verification_status === "SUSPENDED" && (
+                                <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 text-[10px] font-bold">
+                                  Đang tạm ngưng
+                                </span>
+                              )}
+                              {acc.qr_image_url && (
+                                <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 text-[10px] font-bold">
+                                  Có QR cá nhân
+                                </span>
+                              )}
                             </div>
-                            <p className="font-mono text-sm font-black text-neutral-800 dark:text-neutral-200 tracking-wider">
+                            <p className="font-sans text-sm font-black tabular-nums text-neutral-800 dark:text-neutral-200 tracking-wide">
                               {acc.account_number}
                             </p>
                             <p className="text-xs font-bold text-neutral-600 dark:text-neutral-400">
                               {acc.account_name}
                             </p>
                             <p className="text-[11px] text-neutral-400">{acc.bank_name}</p>
+                            {acc.qr_image_url && (
+                              <img
+                                src={acc.qr_image_url}
+                                alt={`QR ${acc.bank_short_name}`}
+                                className="mt-2 w-20 h-20 object-contain rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white p-1"
+                              />
+                            )}
                           </div>
                         </div>
 
-                        <div className="mt-4 pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between text-xs">
-                          {!isStoreDefault ? (
+                        <div className="mt-4 pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-3">
+                            {!isStoreDefault && acc.verification_status !== "SUSPENDED" ? (
+                              <button
+                                type="button"
+                                disabled={busyAccountId !== null || isSavingAccount}
+                                onClick={async () => {
+                                  if (busyAccountId || isSavingAccount) return;
+                                  setBusyAccountId(acc.id);
+                                  setSaveError(null);
+                                  setAccountFeedback(null);
+                                  try {
+                                    await setDefaultPaymentAccount(acc.id);
+                                    setPaymentSettings((prev) => ({
+                                      ...prev,
+                                      default_payment_account_id: acc.id,
+                                    }));
+                                    setAccountFeedback({
+                                      type: "success",
+                                      message: `Đã đặt ${acc.bank_short_name} • ${acc.account_number} làm tài khoản mặc định.`,
+                                    });
+                                  } catch (err) {
+                                    const msg = err instanceof Error ? err.message : "Không thể đặt tài khoản mặc định.";
+                                    setSaveError(msg);
+                                    setAccountFeedback({ type: "error", message: msg });
+                                  } finally {
+                                    setBusyAccountId(null);
+                                  }
+                                }}
+                                className="font-bold text-blue-600 hover:text-blue-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                Đặt Làm Mặc Định
+                              </button>
+                            ) : (
+                              <span className="text-neutral-400 text-[11px]">
+                                {acc.verification_status === "SUSPENDED" ? "Không nhận đơn mới" : "Đang sử dụng nhận tiền"}
+                              </span>
+                            )}
                             <button
                               type="button"
-                              onClick={() => {
-                                setDefaultPaymentAccount(acc.id);
-                                setPaymentSettings({
-                                  ...paymentSettings,
-                                  default_payment_account_id: acc.id,
-                                });
-                              }}
-                              className="font-bold text-blue-600 hover:text-blue-700 cursor-pointer"
-                            >
-                              Đặt Làm Mặc Định
-                            </button>
-                          ) : (
-                            <span className="text-neutral-400 text-[11px]">Đang sử dụng nhận tiền</span>
-                          )}
-
-                          {paymentAccounts.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                deletePaymentAccount(acc.id);
-                                const remaining = paymentAccounts.filter((a) => a.id !== acc.id);
-                                if (remaining.length > 0) {
-                                  setPaymentSettings((prev) => ({
-                                    ...prev,
-                                    default_payment_account_id: remaining[0].id,
-                                  }));
+                              disabled={busyAccountId !== null || isSavingAccount}
+                              onClick={async () => {
+                                if (busyAccountId || isSavingAccount) return;
+                                setBusyAccountId(acc.id);
+                                setSaveError(null);
+                                setAccountFeedback(null);
+                                try {
+                                  const nextStatus = acc.verification_status === "SUSPENDED" ? "UNVERIFIED" : "SUSPENDED";
+                                  await updatePaymentAccount(acc.id, {
+                                    verification_status: nextStatus,
+                                    ...(nextStatus === "SUSPENDED" ? { is_default: false } : {}),
+                                  });
+                                  setAccountFeedback({
+                                    type: "success",
+                                    message:
+                                      nextStatus === "SUSPENDED"
+                                        ? `Đã tạm ngưng tài khoản ${acc.bank_short_name} • ${acc.account_number}.`
+                                        : `Đã kích hoạt lại tài khoản ${acc.bank_short_name} • ${acc.account_number}.`,
+                                  });
+                                } catch (err) {
+                                  const msg = err instanceof Error ? err.message : "Không thể cập nhật trạng thái tài khoản.";
+                                  setSaveError(msg);
+                                  setAccountFeedback({ type: "error", message: msg });
+                                } finally {
+                                  setBusyAccountId(null);
                                 }
                               }}
-                              className="text-red-500 hover:text-red-700 text-xs p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer transition-colors"
+                              className={`text-[11px] font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                acc.verification_status === "SUSPENDED"
+                                  ? "text-emerald-600 hover:text-emerald-700"
+                                  : "text-amber-600 hover:text-amber-700"
+                              }`}
+                            >
+                              {acc.verification_status === "SUSPENDED" ? "Kích hoạt lại" : "Tạm ngưng"}
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busyAccountId !== null || isSavingAccount}
+                              onClick={() => handleOpenEditAccount(acc)}
+                              className="inline-flex items-center gap-1 text-neutral-600 dark:text-neutral-300 hover:text-blue-600 dark:hover:text-blue-400 text-xs font-bold px-2 py-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                              title="Sửa tài khoản này"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Sửa</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={busyAccountId !== null || isSavingAccount}
+                              onClick={async () => {
+                                if (busyAccountId || isSavingAccount) return;
+                                setBusyAccountId(acc.id);
+                                setSaveError(null);
+                                setAccountFeedback(null);
+                                try {
+                                  await deletePaymentAccount(acc.id);
+                                  const remaining = paymentAccounts.filter((a) => a.id !== acc.id);
+                                  setPaymentSettings((prev) => ({
+                                    ...prev,
+                                    default_payment_account_id: remaining.length > 0 ? (remaining.find((a) => a.is_default)?.id || remaining[0].id) : undefined,
+                                  }));
+                                  setAccountFeedback({
+                                    type: "success",
+                                    message: `Đã xóa tài khoản ${acc.bank_short_name} • ${acc.account_number}.`,
+                                  });
+                                } catch (err) {
+                                  const msg = err instanceof Error ? err.message : "Không thể xóa tài khoản thanh toán.";
+                                  setSaveError(msg);
+                                  setAccountFeedback({ type: "error", message: msg });
+                                } finally {
+                                  setBusyAccountId(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 text-red-500 hover:text-red-700 text-xs font-bold px-2 py-1 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                               title="Xóa tài khoản này"
                             >
                               <Trash2 className="w-4 h-4" />
+                              {busyAccountId === acc.id && <span className="text-[11px]">Đang xóa...</span>}
                             </button>
-                          )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -801,13 +1298,16 @@ export default function StoreSettingsPage() {
                           <input
                             type="number"
                             step="1000"
+                            min="0"
                             value={fulfillmentSettings.fixed_fee}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              setIsDirty(true);
+                              setSavedSuccess(false);
                               setFulfillmentSettings({
                                 ...fulfillmentSettings,
                                 fixed_fee: Number(e.target.value),
-                              })
-                            }
+                              });
+                            }}
                             className="w-full px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-mono font-bold"
                           />
                         </div>
@@ -818,13 +1318,20 @@ export default function StoreSettingsPage() {
                           <input
                             type="number"
                             step="10000"
+                            min="0"
                             value={fulfillmentSettings.free_shipping_threshold || 0}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const raw = Number(e.target.value);
+                              const nextVal = Number.isFinite(raw) && raw > 0 ? raw : 0;
+                              setIsDirty(true);
+                              setSavedSuccess(false);
                               setFulfillmentSettings({
                                 ...fulfillmentSettings,
-                                free_shipping_threshold: Number(e.target.value),
-                              })
-                            }
+                                free_shipping_threshold: nextVal,
+                                enable_free_threshold: nextVal > 0,
+                                fee_rule_type: nextVal > 0 ? "FREE_THRESHOLD" : "FIXED",
+                              });
+                            }}
                             className="w-full px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-mono font-bold"
                           />
                         </div>
@@ -834,13 +1341,16 @@ export default function StoreSettingsPage() {
                           </label>
                           <input
                             type="number"
+                            min="0"
                             value={fulfillmentSettings.fixed_fee_distance_km || 15}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              setIsDirty(true);
+                              setSavedSuccess(false);
                               setFulfillmentSettings({
                                 ...fulfillmentSettings,
                                 fixed_fee_distance_km: Number(e.target.value),
-                              })
-                            }
+                              });
+                            }}
                             className="w-full px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-mono font-bold"
                           />
                         </div>
@@ -924,7 +1434,7 @@ export default function StoreSettingsPage() {
 
                 <Link
                   href="/store/public-settings"
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md transition-all cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-[#00A88F] hover:bg-[#007C73] text-white font-bold text-xs shadow-md transition-all cursor-pointer"
                 >
                   <span>Mở Trình Quản Lý Hiển Thị Công Khai</span>
                   <ArrowRight className="w-4 h-4" />
@@ -937,15 +1447,22 @@ export default function StoreSettingsPage() {
           <div className="pt-2 flex flex-col sm:flex-row items-start sm:items-center gap-4">
             <button
               type="submit"
-              className={`w-full sm:w-auto px-8 py-3.5 rounded-2xl text-white font-black text-xs shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              disabled={isSaving}
+              className={`w-full sm:w-auto px-8 py-3.5 rounded-2xl text-white font-black text-xs shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                 savedSuccess
                   ? "bg-emerald-600 shadow-emerald-600/30 scale-[1.02]"
-                  : "bg-blue-600 hover:bg-blue-700 shadow-blue-600/30 active:scale-95"
+                  : "bg-[#00A88F] hover:bg-[#007C73] shadow-[#00A88F]/30 active:scale-95"
               }`}
             >
               {savedSuccess ? <CheckCircle2 className="w-4 h-4" /> : <Save className="w-4 h-4" />}
-              <span>{savedSuccess ? "✓ ĐÃ LƯU THÀNH CÔNG!" : "LƯU CẤU HÌNH CỬA HÀNG"}</span>
+              <span>{isSaving ? "ĐANG LƯU..." : savedSuccess ? "✓ ĐÃ LƯU THÀNH CÔNG!" : "LƯU CẤU HÌNH CỬA HÀNG"}</span>
             </button>
+
+            {saveError && (
+              <div role="alert" className="text-xs font-bold text-red-600 dark:text-red-400">
+                Lỗi: {saveError}
+              </div>
+            )}
 
             {savedSuccess && (
               <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 animate-in fade-in">
@@ -954,56 +1471,37 @@ export default function StoreSettingsPage() {
               </span>
             )}
           </div>
+        </fieldset>
         </form>
 
       {/* Modal: Add Payment Account */}
       {showAddAccountModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white dark:bg-neutral-900 rounded-3xl p-6 max-w-md w-full border border-neutral-200 dark:border-neutral-800 shadow-2xl space-y-4">
+          <div className="bg-white dark:bg-neutral-900 rounded-3xl p-6 max-w-md w-full max-h-[90vh] overflow-y-auto border border-neutral-200 dark:border-neutral-800 shadow-2xl space-y-4">
             <h3 className="text-base font-black text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
               <Landmark className="w-5 h-5 text-blue-600" />
               <span>Thêm Tài Khoản Ngân Hàng VietQR</span>
             </h3>
 
-            <form onSubmit={handleCreateAccount} className="space-y-4 text-xs">
+            <form onSubmit={handleCreateAccount} noValidate className="space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-neutral-700 dark:text-neutral-300 mb-1">
                   Chọn Ngân Hàng *
                 </label>
-                <select
+                <DarkSelect
                   value={newAccBankBin}
-                  onChange={(e) => {
-                    const bin = e.target.value;
+                  disabled={isSavingAccount}
+                  options={BANK_OPTIONS.map((bank) => ({ value: bank.bin, label: bank.label }))}
+                  onChange={(bin) => {
+                    setAccountModalError(null);
                     setNewAccBankBin(bin);
-                    if (bin === "970422") {
-                      setNewAccBankName("Ngân Hàng TMCP Quân Đội (MBBank)");
-                      setNewAccShortName("MBBank");
-                    } else if (bin === "970436") {
-                      setNewAccBankName("Ngân Hàng TMCP Ngoại Thương Việt Nam (Vietcombank)");
-                      setNewAccShortName("Vietcombank");
-                    } else if (bin === "970407") {
-                      setNewAccBankName("Ngân Hàng TMCP Kỹ Thương Việt Nam (Techcombank)");
-                      setNewAccShortName("Techcombank");
-                    } else if (bin === "970415") {
-                      setNewAccBankName("Ngân Hàng TMCP Công Thương Việt Nam (VietinBank)");
-                      setNewAccShortName("VietinBank");
-                    } else if (bin === "970418") {
-                      setNewAccBankName("Ngân Hàng TMCP Đầu Tư & Phát Triển (BIDV)");
-                      setNewAccShortName("BIDV");
-                    } else if (bin === "970405") {
-                      setNewAccBankName("Ngân Hàng Nông Nghiệp & Phát Triển Nông Thôn (Agribank)");
-                      setNewAccShortName("Agribank");
+                    const bank = BANK_OPTIONS.find((item) => item.bin === bin);
+                    if (bank) {
+                      setNewAccBankName(bank.name);
+                      setNewAccShortName(bank.shortName);
                     }
                   }}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-bold"
-                >
-                  <option value="970422">MBBank (Ngân Hàng Quân Đội)</option>
-                  <option value="970436">Vietcombank (Ngoại Thương Việt Nam)</option>
-                  <option value="970407">Techcombank (Kỹ Thương)</option>
-                  <option value="970415">VietinBank (Công Thương)</option>
-                  <option value="970418">BIDV (Đầu Tư & Phát Triển)</option>
-                  <option value="970405">Agribank (Nông Nghiệp)</option>
-                </select>
+                />
               </div>
 
               <div>
@@ -1012,10 +1510,16 @@ export default function StoreSettingsPage() {
                 </label>
                 <input
                   type="text"
-                  required
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="VD: 0123456789"
+                  disabled={isSavingAccount}
                   value={newAccNumber}
-                  onChange={(e) => setNewAccNumber(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-mono font-bold text-xs"
+                  onChange={(e) => {
+                    setAccountModalError(null);
+                    setNewAccNumber(e.target.value);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-sans font-bold tabular-nums text-xs disabled:opacity-60"
                 />
               </div>
 
@@ -1025,16 +1529,51 @@ export default function StoreSettingsPage() {
                 </label>
                 <input
                   type="text"
-                  required
+                  autoComplete="off"
+                  placeholder="VD: NGUYEN VAN A"
+                  disabled={isSavingAccount}
                   value={newAccName}
-                  onChange={(e) => setNewAccName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-bold text-xs uppercase"
+                  onChange={(e) => {
+                    setAccountModalError(null);
+                    setNewAccName(e.target.value);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-sans font-bold text-xs uppercase disabled:opacity-60"
                 />
+              </div>
+
+              {/* Live Preview VietQR */}
+              <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700/80">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-28 h-28 rounded-xl bg-white p-1.5 border border-neutral-200 shadow-xs flex items-center justify-center shrink-0">
+                    {newAccNumber.replace(/\s+/g, "").length >= 4 ? (
+                      <img
+                        src={`https://img.vietqr.io/image/${newAccBankBin}-${encodeURIComponent(newAccNumber.replace(/\s+/g, ""))}-compact2.png?accountName=${encodeURIComponent(newAccName.trim().toUpperCase())}`}
+                        alt="Xem trước mã VietQR"
+                        className="w-full h-full object-contain rounded-lg"
+                      />
+                    ) : (
+                      <div className="text-center text-neutral-400 px-1.5 text-[10px] leading-snug">
+                        <QrCode className="w-7 h-7 mx-auto mb-1 opacity-40" />
+                        <span>Nhập STK để xem trước VietQR</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <p className="font-bold text-neutral-800 dark:text-neutral-100 text-xs">
+                      Xem trước mã VietQR tự động
+                    </p>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      Quét thử bằng app ngân hàng để kiểm tra đúng tên &amp; số tài khoản trước khi lưu.
+                    </p>
+                  </div>
+                </div>
               </div>
 
               <label className="flex items-center gap-2 cursor-pointer pt-1">
                 <input
                   type="checkbox"
+                  disabled={isSavingAccount}
                   checked={newAccIsDefault}
                   onChange={(e) => setNewAccIsDefault(e.target.checked)}
                   className="rounded text-blue-600 w-4 h-4"
@@ -1044,19 +1583,183 @@ export default function StoreSettingsPage() {
                 </span>
               </label>
 
+              {accountModalError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs font-bold flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{accountModalError}</span>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-neutral-100 dark:border-neutral-800">
                 <button
                   type="button"
-                  onClick={() => setShowAddAccountModal(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  disabled={isSavingAccount}
+                  onClick={() => {
+                    setAccountModalError(null);
+                    setShowAddAccountModal(false);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-60"
                 >
                   Hủy Bỏ
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md cursor-pointer"
+                  disabled={isSavingAccount}
+                  className="px-5 py-2 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white text-xs font-bold shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
-                  Lưu Tài Khoản
+                  {isSavingAccount ? "Đang lưu..." : "Lưu Tài Khoản"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Edit Payment Account */}
+      {editingAccount && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-white dark:bg-neutral-900 rounded-3xl p-6 max-w-md w-full border border-neutral-200 dark:border-neutral-800 shadow-2xl space-y-4">
+            <h3 className="text-base font-black text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
+              <Landmark className="w-5 h-5 text-blue-600" />
+              <span>Chỉnh Sửa Tài Khoản Ngân Hàng VietQR</span>
+            </h3>
+
+            <form onSubmit={handleUpdateAccount} noValidate className="space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                  Chọn Ngân Hàng *
+                </label>
+                <DarkSelect
+                  value={editAccBankBin}
+                  disabled={isSavingAccount}
+                  options={[
+                    ...BANK_OPTIONS.map((bank) => ({ value: bank.bin, label: bank.label })),
+                    ...(!BANK_OPTIONS.some((bank) => bank.bin === editAccBankBin)
+                      ? [{ value: editAccBankBin, label: editAccShortName || editAccBankName || editAccBankBin }]
+                      : []),
+                  ]}
+                  onChange={(bin) => {
+                    setAccountModalError(null);
+                    setEditAccBankBin(bin);
+                    const bank = BANK_OPTIONS.find((item) => item.bin === bin);
+                    if (bank) {
+                      setEditAccBankName(bank.name);
+                      setEditAccShortName(bank.shortName);
+                    }
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                  Số Tài Khoản Ngân Hàng *
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="VD: 0123456789"
+                  disabled={isSavingAccount}
+                  value={editAccNumber}
+                  onChange={(e) => {
+                    setAccountModalError(null);
+                    setEditAccNumber(e.target.value);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-sans font-bold tabular-nums text-xs disabled:opacity-60"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                  Tên Chủ Tài Khoản (Không Dấu) *
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  placeholder="VD: NGUYEN VAN A"
+                  disabled={isSavingAccount}
+                  value={editAccName}
+                  onChange={(e) => {
+                    setAccountModalError(null);
+                    setEditAccName(e.target.value);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 font-sans font-bold text-xs uppercase disabled:opacity-60"
+                />
+              </div>
+
+              {/* Live Preview VietQR */}
+              <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700/80">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-28 h-28 rounded-xl bg-white p-1.5 border border-neutral-200 shadow-xs flex items-center justify-center shrink-0">
+                    {editAccNumber.replace(/\s+/g, "").length >= 4 ? (
+                      <img
+                        src={`https://img.vietqr.io/image/${editAccBankBin}-${encodeURIComponent(editAccNumber.replace(/\s+/g, ""))}-compact2.png?accountName=${encodeURIComponent(editAccName.trim().toUpperCase())}`}
+                        alt="Xem trước mã VietQR"
+                        className="w-full h-full object-contain rounded-lg"
+                      />
+                    ) : (
+                      <div className="text-center text-neutral-400 px-1.5 text-[10px] leading-snug">
+                        <QrCode className="w-7 h-7 mx-auto mb-1 opacity-40" />
+                        <span>Nhập STK để xem trước VietQR</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <p className="font-bold text-neutral-800 dark:text-neutral-100 text-xs">
+                      Xem trước mã VietQR tự động
+                    </p>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      Quét thử bằng app ngân hàng để kiểm tra đúng tên &amp; số tài khoản trước khi lưu.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  disabled={isSavingAccount}
+                  checked={editAccIsDefault}
+                  onChange={(e) => setEditAccIsDefault(e.target.checked)}
+                  className="rounded text-blue-600 w-4 h-4"
+                />
+                <span className="font-bold text-neutral-800 dark:text-neutral-200 text-xs">
+                  Đặt làm tài khoản nhận tiền mặc định cho Store
+                </span>
+              </label>
+
+              {accountModalError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs font-bold flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{accountModalError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-neutral-100 dark:border-neutral-800">
+                <button
+                  type="button"
+                  disabled={isSavingAccount}
+                  onClick={() => {
+                    setAccountModalError(null);
+                    setEditingAccount(null);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-60"
+                >
+                  Hủy Bỏ
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingAccount}
+                  className="px-5 py-2 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white text-xs font-bold shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                >
+                  {isSavingAccount ? "Đang lưu..." : "Lưu Thay Đổi"}
                 </button>
               </div>
             </form>
@@ -1066,6 +1769,31 @@ export default function StoreSettingsPage() {
 
       {/* QR Modal */}
       <QRModal isOpen={showQR} onClose={() => setShowQR(false)} url={storeUrl} title={store.store_name} />
+
+      {accountFeedback && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 max-w-sm p-3.5 rounded-2xl border shadow-xl text-xs font-bold flex items-center gap-2.5 animate-in fade-in ${
+            accountFeedback.type === "success"
+              ? "bg-emerald-600 border-emerald-500 text-white"
+              : "bg-red-600 border-red-500 text-white"
+          }`}
+        >
+          {accountFeedback.type === "success" ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          )}
+          <span className="flex-1">{accountFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setAccountFeedback(null)}
+            className="text-white/80 hover:text-white text-[11px] font-black px-1 cursor-pointer"
+            aria-label="Đóng thông báo"
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </div>
   );
 }

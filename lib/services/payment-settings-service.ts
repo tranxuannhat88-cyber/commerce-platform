@@ -1,4 +1,4 @@
-import {
+import type {
   Store,
   Offer,
   ActorPaymentAccount,
@@ -112,16 +112,25 @@ export class PaymentSettingsService {
     const storeSettings = this.getStorePaymentSettings(store);
     const isOverride = offer?.payment_override?.mode === 'OFFER_OVERRIDE';
 
-    // 1. Resolve Target Payment Account
+    // 1. Resolve Target Payment Account scoped strictly to this store's owner/organization (skip SUSPENDED accounts)
+    const ownerActorIds = new Set(
+      [store.owner_actor_id, store.organization_id]
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+    );
+    const scopedAccounts =
+      ownerActorIds.size > 0
+        ? accounts.filter((a) => !a.actor_id || ownerActorIds.has(a.actor_id))
+        : accounts;
+    const activeAccountsPool = scopedAccounts.filter((a) => a.verification_status !== "SUSPENDED");
     let activeAccount: ActorPaymentAccount | undefined;
     if (isOverride && offer?.payment_override?.custom_payment_account_id) {
-      activeAccount = accounts.find((a) => a.id === offer.payment_override?.custom_payment_account_id);
+      activeAccount = activeAccountsPool.find((a) => a.id === offer.payment_override?.custom_payment_account_id);
     }
     if (!activeAccount && storeSettings.default_payment_account_id) {
-      activeAccount = accounts.find((a) => a.id === storeSettings.default_payment_account_id);
+      activeAccount = activeAccountsPool.find((a) => a.id === storeSettings.default_payment_account_id);
     }
     if (!activeAccount) {
-      activeAccount = accounts.find((a) => a.is_default) || accounts[0];
+      activeAccount = activeAccountsPool.find((a) => a.is_default) || activeAccountsPool[0];
     }
     // Fallback to store legacy bank credentials if no actor account matched
     if (!activeAccount && store.payment_settings?.bank_account_no) {
@@ -146,7 +155,9 @@ export class PaymentSettingsService {
     if (isOverride && offer?.payment_override?.enabled_methods && offer.payment_override.enabled_methods.length > 0) {
       activeTypes = offer.payment_override.enabled_methods;
     } else {
-      activeTypes = storeSettings.enabled_methods;
+      activeTypes = Array.isArray(storeSettings.enabled_methods)
+        ? storeSettings.enabled_methods
+        : ["COD", "VIETQR"];
     }
 
     // 3. Assemble method list with rich options
@@ -326,6 +337,11 @@ export class PaymentSettingsService {
       default: methodName = paymentMethod;
     }
 
+    const supportsBankSnapshot =
+      paymentMethod === "VIETQR" ||
+      paymentMethod === "BANK_TRANSFER" ||
+      paymentMethod === "DEPOSIT";
+
     return {
       method_type: paymentMethod,
       method_name: methodName,
@@ -336,7 +352,7 @@ export class PaymentSettingsService {
       remaining_amount: remainingAmount,
       payment_due_date: dueDate,
       due_date_basis: offerOverride?.pay_later_due_date_basis || 'ORDER_CONFIRMATION',
-      bank_account_snapshot: account ? {
+      bank_account_snapshot: supportsBankSnapshot && account ? {
         bank_bin: account.bank_bin,
         bank_name: account.bank_name,
         bank_short_name: account.bank_short_name,

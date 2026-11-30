@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useCommerceStore } from "@/lib/db/store";
 import { AppUrlService } from "@/lib/services/url";
@@ -128,10 +128,19 @@ export default function MyStoreLiveEditorPage() {
   const [isPanelOpen, setIsPanelOpen] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const lastHydratedKeyRef = useRef<string>("");
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   const slug = store.slug || "invamax-workspace";
   const storeName = store.store_name || "INVAMAX workspace";
-  const storeUrl = AppUrlService.getPublicStoreUrl(slug);
+  const storeUrl = mounted ? AppUrlService.getPublicStoreUrl(slug) : `/s/${slug}`;
 
   // Find active template details
   const activeTemplate =
@@ -162,29 +171,68 @@ export default function MyStoreLiveEditorPage() {
     is_premium_template: activeTemplate.pricing_type === "PAID",
   });
 
-  // Sync state if store updates from server
+  const storeCustomizationKey = (s: Store) =>
+    JSON.stringify({
+      id: s.id,
+      updated_at: s.updated_at,
+      active_template_id: s.active_template_id,
+      logo_url: s.logo_url,
+      cover_image_url: s.cover_image_url,
+      cover_position: s.cover_position,
+      customization: s.customization,
+    });
+
+  // Sync state if store updates from server (only when no unsaved changes and not saving)
   useEffect(() => {
-    setCustomization((prev) => ({
-      ...prev,
-      logo_url: store.logo_url || prev.logo_url,
-      cover_image_url:
-        store.cover_image_url || store.customization?.hero_banner_url || prev.cover_image_url,
-      cover_position: store.cover_position || store.customization?.cover_position || prev.cover_position,
-      brand_color: store.customization?.brand_color || prev.brand_color,
-      accent_color: store.customization?.accent_color || prev.accent_color,
-    }));
-  }, [store.logo_url, store.cover_image_url, store.cover_position, store.customization]);
+    if (!store || hasUnsavedChanges || savingRef.current) return;
+    const key = storeCustomizationKey(store);
+    if (key === lastHydratedKeyRef.current) return;
+    lastHydratedKeyRef.current = key;
+    const tpl =
+      STORE_TEMPLATES.find((t) => t.id === store.active_template_id) ||
+      STORE_TEMPLATES.find((t) => t.code === "FREE_MODERN") ||
+      STORE_TEMPLATES[0];
+    setCustomization({
+      logo_url: store.logo_url || "",
+      cover_image_url: store.cover_image_url || store.customization?.hero_banner_url || "",
+      cover_position: store.cover_position || store.customization?.cover_position || DEFAULT_COVER_POSITION,
+      brand_color: store.customization?.brand_color || tpl.design_tokens.color_palette_default.primary || "#00BB94",
+      accent_color: store.customization?.accent_color || tpl.design_tokens.color_palette_default.accent || "#0F172A",
+      primary_cta_text: store.customization?.primary_cta_text || "Xem sản phẩm",
+      secondary_cta_text: store.customization?.secondary_cta_text || "Liên hệ ngay",
+      visible_sections: {
+        categories: store.customization?.visible_sections?.categories !== false,
+        featured_products: store.customization?.visible_sections?.products !== false,
+        about: store.customization?.visible_sections?.about !== false,
+        contact: store.customization?.visible_sections?.contact !== false,
+        reviews: store.customization?.visible_sections?.reviews !== false,
+        policies: store.customization?.visible_sections?.policies !== false,
+        offers: store.customization?.visible_sections?.featured_offers !== false,
+      },
+      active_template_id: tpl.id,
+      active_template_name: tpl.name,
+      is_premium_template: tpl.pricing_type === "PAID",
+    });
+  }, [store, hasUnsavedChanges]);
 
   const handleUpdate = (
     updater: (prev: StoreEditorCustomization) => StoreEditorCustomization
   ) => {
+    if (savingRef.current) return;
+    setSaveError(null);
+    setSaveSuccessMsg(false);
     setCustomization(updater);
     setHasUnsavedChanges(true);
   };
 
   const handleSave = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setIsSaving(true);
+    setSaveError(null);
+    setSaveSuccessMsg(false);
     try {
+      const chosenTpl = STORE_TEMPLATES.find((t) => t.id === customization.active_template_id) || activeTemplate;
       const updatedStore: Store = {
         ...store,
         logo_url: customization.logo_url !== undefined ? customization.logo_url : store.logo_url,
@@ -196,6 +244,8 @@ export default function MyStoreLiveEditorPage() {
           ...(store.customization || {}),
           brand_color: customization.brand_color,
           accent_color: customization.accent_color,
+          primary_cta_text: customization.primary_cta_text,
+          secondary_cta_text: customization.secondary_cta_text,
           hero_banner_url: customization.cover_image_url,
           cover_position: customization.cover_position,
           visible_sections: {
@@ -208,16 +258,23 @@ export default function MyStoreLiveEditorPage() {
             featured_offers: customization.visible_sections.offers !== false,
           },
         },
-        active_template_id: customization.active_template_id,
+        active_template_id: chosenTpl.id,
+        template_version: chosenTpl.version,
         updated_at: new Date().toISOString(),
       };
 
-      updateStore(updatedStore);
-      await SyncBridgeService.syncStoreToServer(updatedStore);
+      const saved = await updateStore(updatedStore);
+      lastHydratedKeyRef.current = storeCustomizationKey(saved);
       setHasUnsavedChanges(false);
+      setSaveError(null);
+      setSaveSuccessMsg(true);
+      setTimeout(() => setSaveSuccessMsg(false), 3500);
     } catch (err) {
+      setSaveSuccessMsg(false);
+      setSaveError(err instanceof Error ? err.message : "Không thể lưu giao diện cửa hàng.");
       console.error("Failed to save customization:", err);
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -245,20 +302,49 @@ export default function MyStoreLiveEditorPage() {
   };
 
   const handleSelectTemplate = (template: StoreTemplate) => {
-    setCustomization((prev) => ({
-      ...prev,
-      active_template_id: template.id,
-      active_template_name: template.name,
-      is_premium_template: template.pricing_type === "PAID",
-      brand_color: template.design_tokens.color_palette_default.primary || prev.brand_color,
-      accent_color: template.design_tokens.color_palette_default.accent || prev.accent_color,
-    }));
+    if (savingRef.current) return;
+    setSaveError(null);
+    setSaveSuccessMsg(false);
+    setCustomization((prev) => {
+      const isChanging = prev.active_template_id !== template.id;
+      return {
+        ...prev,
+        active_template_id: template.id,
+        active_template_name: template.name,
+        is_premium_template: template.pricing_type === "PAID",
+        ...(isChanging
+          ? {
+              brand_color: template.design_tokens.color_palette_default.primary || prev.brand_color,
+              accent_color: template.design_tokens.color_palette_default.accent || prev.accent_color,
+            }
+          : {}),
+      };
+    });
     setHasUnsavedChanges(true);
     setShowTemplates(false);
   };
 
   // Direct In-Storefront Handlers with Immediate Persistence
+  const persistDirectStoreUpdate = async (updatedStore: Store, fallbackMsg: string) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      const saved = await updateStore(updatedStore);
+      lastHydratedKeyRef.current = storeCustomizationKey(saved);
+    } catch (err) {
+      setHasUnsavedChanges(true);
+      setSaveError(err instanceof Error ? err.message : fallbackMsg);
+      console.error(fallbackMsg, err);
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+    }
+  };
+
   const handleSelectLogo = async (url: string, assetId?: string) => {
+    if (savingRef.current) return;
     setCustomization((prev) => ({ ...prev, logo_url: url }));
     const updatedStore: Store = {
       ...store,
@@ -266,12 +352,11 @@ export default function MyStoreLiveEditorPage() {
       logo_asset_id: assetId || store.logo_asset_id,
       updated_at: new Date().toISOString(),
     };
-    updateStore(updatedStore);
-    await SyncBridgeService.syncStoreToServer(updatedStore);
-    setHasUnsavedChanges(false);
+    await persistDirectStoreUpdate(updatedStore, "Không thể lưu logo cửa hàng.");
   };
 
   const handleDeleteLogo = async () => {
+    if (savingRef.current) return;
     setCustomization((prev) => ({ ...prev, logo_url: "" }));
     const updatedStore: Store = {
       ...store,
@@ -279,9 +364,7 @@ export default function MyStoreLiveEditorPage() {
       logo_asset_id: undefined,
       updated_at: new Date().toISOString(),
     };
-    updateStore(updatedStore);
-    await SyncBridgeService.syncStoreToServer(updatedStore);
-    setHasUnsavedChanges(false);
+    await persistDirectStoreUpdate(updatedStore, "Không thể xóa logo cửa hàng.");
   };
 
   const handleSelectBanner = async (
@@ -289,6 +372,7 @@ export default function MyStoreLiveEditorPage() {
     position?: CoverPositionSettings,
     assetId?: string
   ) => {
+    if (savingRef.current) return;
     const pos = position || customization.cover_position || store.cover_position;
     setCustomization((prev) => ({
       ...prev,
@@ -307,12 +391,11 @@ export default function MyStoreLiveEditorPage() {
       },
       updated_at: new Date().toISOString(),
     };
-    updateStore(updatedStore);
-    await SyncBridgeService.syncStoreToServer(updatedStore);
-    setHasUnsavedChanges(false);
+    await persistDirectStoreUpdate(updatedStore, "Không thể lưu ảnh bìa cửa hàng.");
   };
 
   const handleDeleteBanner = async () => {
+    if (savingRef.current) return;
     setCustomization((prev) => ({ ...prev, cover_image_url: "" }));
     const updatedStore: Store = {
       ...store,
@@ -324,9 +407,7 @@ export default function MyStoreLiveEditorPage() {
       },
       updated_at: new Date().toISOString(),
     };
-    updateStore(updatedStore);
-    await SyncBridgeService.syncStoreToServer(updatedStore);
-    setHasUnsavedChanges(false);
+    await persistDirectStoreUpdate(updatedStore, "Không thể xóa ảnh bìa cửa hàng.");
   };
 
   return (
@@ -425,6 +506,8 @@ export default function MyStoreLiveEditorPage() {
           isPremiumTemplate={customization.is_premium_template}
           templatePrice={activeTemplate?.price}
           onChangeTemplate={() => setShowTemplates(true)}
+          saveError={saveError}
+          saveSuccessMsg={saveSuccessMsg}
         />
       </div>
 

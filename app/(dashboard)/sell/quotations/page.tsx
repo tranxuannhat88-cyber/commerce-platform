@@ -18,13 +18,19 @@ import { formatVND, formatDateTime } from "@/lib/utils";
 import { Quotation, QuotationStatus } from "@/types";
 
 export default function SellerQuotationsPage() {
-  const { quotations, claimGuestQuotations, organization } = useCommerceStore();
+  const { quotations, claimGuestQuotations, organization, store, personalActor } = useCommerceStore();
   const [claimTokenInput, setClaimTokenInput] = useState("");
   const [claimSuccess, setClaimSuccess] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
   const sellerQuotes = quotations.filter((q) => {
-    const isSeller = q.seller_organization_id === organization.id || q.guest_claim_token !== undefined;
+    const isSeller =
+      (store?.id && q.store_id === store.id) ||
+      (store?.organization_id && q.seller_organization_id === store.organization_id) ||
+      (store?.owner_actor_id &&
+        (q.seller_organization_id === store.owner_actor_id || q.seller_user_id === store.owner_actor_id)) ||
+      q.seller_organization_id === organization.id ||
+      (personalActor?.id && q.seller_user_id === personalActor.id);
     const matchSearch =
       q.quotation_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (q.request_title && q.request_title.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -60,9 +66,9 @@ export default function SellerQuotationsPage() {
       {/* Title */}
       <div>
         <h2 className="text-xl md:text-2xl font-black text-neutral-900 dark:text-neutral-100">
-          Báo Giá Đã Gửi (Seller Quotation Workspace)
+          Báo Giá Đã Gửi
         </h2>
-        <p className="text-xs text-neutral-500 mt-0.5">
+        <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
           Theo dõi trạng thái các báo giá bạn đã gửi cho khách hàng & đối tác
         </p>
       </div>

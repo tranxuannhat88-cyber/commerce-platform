@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   Shield,
@@ -67,6 +67,10 @@ export default function SecuritySettingsPage() {
   const [recoveryEmail, setRecoveryEmail] = useState(currentUser?.primary_email || "");
   const [emailSaved, setEmailSaved] = useState(false);
 
+  useEffect(() => {
+    setRecoveryEmail(currentUser?.primary_email || "");
+  }, [currentUser?.primary_email]);
+
   // Helper: Trigger sensitive action with Step-up protection
   const executeWithStepUp = (title: string, action: () => void) => {
     if (isStepUpValid(15)) {
@@ -114,7 +118,7 @@ export default function SecuritySettingsPage() {
     setPhoneError(null);
 
     const normalized = PhoneNormalizationService.normalize(newPhone);
-    if (!PhoneNormalizationService.isValidVietnamPhone(newPhone) && !normalized.startsWith("+")) {
+    if (!PhoneNormalizationService.isValidPhone(newPhone)) {
       setPhoneError("Số điện thoại mới không hợp lệ.");
       return;
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -18,23 +18,65 @@ import {
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
 import { formatVND } from "@/lib/utils";
+import { DarkSelect } from "@/components/shared/dark-select";
 
 export default function QuickQuotationPage() {
   const params = useParams();
   const router = useRouter();
   const requestNumber = params?.request_number as string;
 
-  const { requests, submitQuotation } = useCommerceStore();
-  const request = requests.find((r) => r.request_number === requestNumber);
+  const { requests, submitQuotation, products, store, currentUser } = useCommerceStore();
+  const [serverRequest, setServerRequest] = useState<(typeof requests)[number] | null>(null);
+  useEffect(() => {
+    if (!requestNumber) return;
+    fetch(`/api/rfq/requests?request_number=${encodeURIComponent(requestNumber)}`, { cache: "no-store" })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (data?.request) setServerRequest(data.request); })
+      .catch(() => {});
+  }, [requestNumber]);
+  const request = serverRequest || requests.find((r) => r.request_number === requestNumber);
 
-  // Seller Guest Form state
+  // Seller Form state (auto-filled when logged in)
   const [sellerName, setSellerName] = useState("");
   const [companyName, setCompanyName] = useState("");
   const [sellerPhone, setSellerPhone] = useState("");
   const [sellerEmail, setSellerEmail] = useState("");
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const formatVnPhone = (raw?: string | null) => {
+      const cleaned = String(raw || "").trim();
+      if (cleaned.startsWith("+84")) return `0${cleaned.slice(3)}`;
+      return cleaned;
+    };
+    if (currentUser?.full_name) setSellerName((prev) => (prev.trim() ? prev : currentUser.full_name || ""));
+    if (currentUser?.primary_phone) {
+      const p = formatVnPhone(currentUser.primary_phone);
+      if (p) setSellerPhone((prev) => (prev.trim() ? prev : p));
+    }
+    if (currentUser?.primary_email) setSellerEmail((prev) => (prev.trim() ? prev : currentUser.primary_email || ""));
+    if (store?.store_name) setCompanyName((prev) => (prev.trim() ? prev : store.store_name || ""));
+
+    fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.success || !data?.user) return;
+        const u = data.user as { full_name?: string; phone_normalized?: string; primary_email?: string | null };
+        if (u.full_name) setSellerName((prev) => (prev.trim() ? prev : u.full_name || ""));
+        const phone = formatVnPhone(u.phone_normalized);
+        if (phone) setSellerPhone((prev) => (prev.trim() ? prev : phone));
+        if (u.primary_email) setSellerEmail((prev) => (prev.trim() ? prev : u.primary_email || ""));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.full_name, currentUser?.primary_phone, currentUser?.primary_email, store?.store_name]);
 
   // Commercial Terms
-  const [unitPrice, setUnitPrice] = useState("");
+  const [linePrices, setLinePrices] = useState<Record<string, string>>({});
+  const [lineMappings, setLineMappings] = useState<Record<string, { offer_type: "PRODUCT" | "SERVICE" | "DIGITAL_PRODUCT" | ""; product_id?: string; product_variant_id?: string }>>({});
   const [leadTime, setLeadTime] = useState("5-7 ngày làm việc");
   const [paymentTerms, setPaymentTerms] = useState("Tạm ứng 30% khi ký HĐ, 70% sau khi nghiệm thu");
   const [warranty, setWarranty] = useState("Bảo hành 12 tháng theo tiêu chuẩn");
@@ -52,19 +94,31 @@ export default function QuickQuotationPage() {
     );
   }
 
-  const primaryItem = request.items?.[0] || { id: "item-default", name: request.title, quantity: 1, unit: "gói", specification: "" };
-  const calculatedTotal = (Number(unitPrice) || 0) * (primaryItem.quantity || 1);
+  const requestItems = request.items?.length ? request.items : [{ id: "item-default", name: request.title, quantity: 1, unit: "gói", specification: "" }];
+  const primaryItem = requestItems[0];
+  const calculatedTotal = requestItems.reduce((sum, item) => sum + (Number(linePrices[item.id]) || 0) * item.quantity, 0);
 
-  const handleSubmitQuote = (e: React.FormEvent) => {
+  const handleSubmitQuote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sellerName.trim() || !sellerPhone.trim() || !unitPrice) return;
+    setSubmitError(null);
+    if (!sellerName.trim() || !sellerPhone.trim() || requestItems.some((item) => !Number.isSafeInteger(Number(linePrices[item.id])) || Number(linePrices[item.id]) < 0)) return;
+    if (requestItems.some((item) => {
+      const mapping = lineMappings[item.id];
+      const product = products.find((candidate) => candidate.id === mapping?.product_id && candidate.store_id === store.id);
+      return !mapping?.offer_type || (mapping.offer_type === "PRODUCT" && (!product || (product.variants?.length && !mapping.product_variant_id)));
+    })) {
+      setSubmitError("Mỗi dòng phải được phân loại rõ; dòng vật lý cần liên kết sản phẩm và, nếu có, biến thể chuẩn của cửa hàng.");
+      return;
+    }
 
     setIsSubmitting(true);
 
     const claimToken = `claim-token-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-    const newQuote = submitQuotation({
+    try {
+    const newQuote = await submitQuotation({
       request_id: request.id,
+      store_id: store.id,
       request_title: request.title,
       guest_seller_name: sellerName.trim(),
       guest_company_name: companyName.trim() || undefined,
@@ -83,22 +137,19 @@ export default function QuickQuotationPage() {
       warranty: warranty,
       note: sellerNote.trim() || undefined,
       status: "SUBMITTED",
-      items: [
-        {
-          id: `qi-${Date.now()}`,
-          quotation_id: "",
-          request_item_id: primaryItem.id,
-          item_name: primaryItem.name,
-          specification: primaryItem.specification,
-          quantity: primaryItem.quantity,
-          unit: primaryItem.unit,
-          unit_price: Number(unitPrice),
-          total_price: calculatedTotal,
-        },
-      ],
+      items: requestItems.map((item) => ({
+        id: `qi-${Date.now()}-${item.id}`, quotation_id: "", request_item_id: item.id, item_name: item.name,
+        specification: item.specification, quantity: item.quantity, unit: item.unit,
+        unit_price: Number(linePrices[item.id]), total_price: Number(linePrices[item.id]) * item.quantity,
+        ...lineMappings[item.id], offer_type: lineMappings[item.id].offer_type as "PRODUCT" | "SERVICE" | "DIGITAL_PRODUCT",
+      })),
     });
 
     router.push(`/r/${request.request_number}/quote-success?token=${claimToken}&quoteNum=${newQuote.quotation_number}`);
+    } catch (error) {
+      setSubmitError(`Không thể lưu báo giá trên máy chủ: ${error instanceof Error ? error.message : "lỗi chưa xác định"}`);
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -130,7 +181,7 @@ export default function QuickQuotationPage() {
             </span>
             <h1 className="text-lg font-bold">Báo Giá Cho: {request.title}</h1>
             <p className="text-xs text-neutral-300">
-              Yêu cầu số lượng: <strong className="text-white">{primaryItem.quantity} {primaryItem.unit}</strong>
+              {requestItems.length} dòng yêu cầu
             </p>
           </div>
 
@@ -203,30 +254,90 @@ export default function QuickQuotationPage() {
               <span>2. Bảng giá chào thầu</span>
             </h3>
 
-            <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/60 dark:border-neutral-700 flex items-center justify-between gap-4">
-              <div className="flex-1">
-                <p className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
-                  {primaryItem.name}
-                </p>
-                <p className="text-[11px] text-neutral-500">
-                  Số lượng: {primaryItem.quantity} {primaryItem.unit}
-                </p>
-              </div>
-
-              <div className="w-44">
-                <label className="block text-[10px] text-neutral-400 font-bold mb-0.5">
-                  Đơn giá chào (VNĐ / {primaryItem.unit}) *
-                </label>
-                <input
-                  type="number"
-                  required
-                  placeholder="165000"
-                  value={unitPrice}
-                  onChange={(e) => setUnitPrice(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-bold focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-            </div>
+            {requestItems.map((item) => {
+              const mapping = lineMappings[item.id] || { offer_type: "" as const };
+              const selectedProduct = products.find((product) => product.id === mapping.product_id && product.store_id === store.id);
+              return <div key={item.id} className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/60 dark:border-neutral-700 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex-1 min-w-48">
+                    <p className="text-xs font-bold text-neutral-900 dark:text-neutral-100">{item.name}</p>
+                    <p className="text-[11px] text-neutral-500">Yêu cầu: {item.quantity} {item.unit}{item.specification ? ` · ${item.specification}` : ""}</p>
+                  </div>
+                  <div className="w-44">
+                    <label className="block text-[10px] text-neutral-400 font-bold mb-0.5">Đơn giá chào (VNĐ / {item.unit}) *</label>
+                    <input type="number" min="0" step="1" required placeholder="165000" value={linePrices[item.id] || ""} onChange={(e) => setLinePrices((previous) => ({ ...previous, [item.id]: e.target.value }))} className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-bold focus:ring-2 focus:ring-emerald-500" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <DarkSelect
+                    value={mapping.offer_type}
+                    onChange={(val) =>
+                      setLineMappings((previous) => ({
+                        ...previous,
+                        [item.id]: {
+                          offer_type: val as typeof mapping.offer_type,
+                          product_id: undefined,
+                          product_variant_id: undefined,
+                        },
+                      }))
+                    }
+                    placeholder="Phân loại dòng báo giá…"
+                    options={[
+                      { value: "", label: "Phân loại dòng báo giá…" },
+                      { value: "PRODUCT", label: "Sản phẩm vật lý" },
+                      { value: "SERVICE", label: "Dịch vụ" },
+                      { value: "DIGITAL_PRODUCT", label: "Sản phẩm số" },
+                    ]}
+                  />
+                  {mapping.offer_type === "PRODUCT" && (
+                    <DarkSelect
+                      value={mapping.product_id || ""}
+                      onChange={(val) => {
+                        const product = products.find((candidate) => candidate.id === val);
+                        setLineMappings((previous) => ({
+                          ...previous,
+                          [item.id]: {
+                            offer_type: "PRODUCT",
+                            product_id: product?.id,
+                            product_variant_id: undefined,
+                          },
+                        }));
+                      }}
+                      placeholder="Chọn sản phẩm chuẩn của cửa hàng…"
+                      options={[
+                        { value: "", label: "Chọn sản phẩm chuẩn của cửa hàng…" },
+                        ...products
+                          .filter((product) => product.store_id === store.id)
+                          .map((product) => ({ value: product.id, label: product.name })),
+                      ]}
+                    />
+                  )}
+                  {selectedProduct?.variants?.length ? (
+                    <DarkSelect
+                      value={mapping.product_variant_id || ""}
+                      onChange={(val) =>
+                        setLineMappings((previous) => ({
+                          ...previous,
+                          [item.id]: {
+                            ...previous[item.id],
+                            offer_type: "PRODUCT",
+                            product_variant_id: val || undefined,
+                          },
+                        }))
+                      }
+                      placeholder="Chọn biến thể chuẩn…"
+                      options={[
+                        { value: "", label: "Chọn biến thể chuẩn…" },
+                        ...selectedProduct.variants.map((variant) => ({
+                          value: variant.id,
+                          label: variant.name,
+                        })),
+                      ]}
+                    />
+                  ) : null}
+                </div>
+              </div>;
+            })}
 
             <div className="flex justify-between items-baseline pt-2 text-sm font-black text-neutral-900 dark:text-neutral-100">
               <span>Tổng giá trị báo giá:</span>
@@ -288,11 +399,17 @@ export default function QuickQuotationPage() {
                   rows={2}
                   value={sellerNote}
                   onChange={(e) => setSellerNote(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 resize-none"
                 />
               </div>
             </div>
           </div>
+
+          {submitError && (
+            <div role="alert" className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300">
+              {submitError}
+            </div>
+          )}
 
           {/* Submit CTA */}
           <div className="flex justify-end">

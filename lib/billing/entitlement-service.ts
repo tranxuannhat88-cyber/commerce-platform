@@ -30,7 +30,7 @@ export class EntitlementService {
     let stores = baseLimits.stores;
 
     // Accumulate active add-ons
-    subscription.items.forEach((item) => {
+    (subscription.items || []).forEach((item) => {
       if (item.item_type === "ADDON" && item.addon_code) {
         const addon = BILLING_ADDONS.find((a) => a.code === item.addon_code);
         if (addon) {

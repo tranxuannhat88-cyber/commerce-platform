@@ -1,384 +1,344 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
-  Sparkles,
-  ArrowRight,
-  Fingerprint,
-  Loader2,
-  CheckCircle2,
   AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  KeyRound,
+  Loader2,
+  Lock,
+  Phone,
   ShieldCheck,
   Store,
+  UserPlus,
 } from "lucide-react";
 import { PhoneNormalizationService } from "@/lib/auth/phone";
-import { OTPService } from "@/lib/auth/otp-service";
-import { PasskeyClientService } from "@/lib/auth/passkey-client";
-import { WebAuthnHelper } from "@/lib/auth/webauthn";
-import { useCommerceStore } from "@/lib/db/store";
-import { PasskeyPromptModal } from "@/components/auth/passkey-prompt-modal";
-import { WelcomeNameModal } from "@/components/auth/welcome-name-modal";
-import { UserIdentity } from "@/lib/auth/types";
+import { clearSharedAuthState } from "@/lib/db/store";
 
-export default function LoginPage() {
-  const router = useRouter();
-  const { loginWithPhone, loginWithPasskey, passkeys, currentUser } = useCommerceStore();
+type AuthTab = "LOGIN" | "REGISTER" | "RESET";
 
-  const [step, setStep] = useState<"PHONE_INPUT" | "OTP_INPUT">("PHONE_INPUT");
+function LoginFormContent() {
+  const searchParams = useSearchParams();
+  const rawNext = searchParams.get("next");
+  const hasExplicitNext = Boolean(rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//"));
+  const safeNext = hasExplicitNext ? (rawNext as string) : "/";
+  const initialMode = searchParams.get("mode")?.toLowerCase();
+
+  const [tab, setTab] = useState<AuthTab>(
+    initialMode === "register" ? "REGISTER" : initialMode === "reset" ? "RESET" : "LOGIN"
+  );
   const [phone, setPhone] = useState("");
-  const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
-  const [cooldown, setCooldown] = useState(0);
-  const [demoCode, setDemoCode] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [resetCode, setResetCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isPasskeySupported, setIsPasskeySupported] = useState(false);
-  const [deviceBiometricLabel, setDeviceBiometricLabel] = useState("Face ID / Vân tay");
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const [loggedUser, setLoggedUser] = useState<UserIdentity | null>(null);
-  const [showWelcomeName, setShowWelcomeName] = useState(false);
-  const [showPasskeyPrompt, setShowPasskeyPrompt] = useState(false);
-
-  const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
-
-  useEffect(() => {
-    WebAuthnHelper.isPasskeySupported().then((supported) => {
-      setIsPasskeySupported(supported);
-      const caps = WebAuthnHelper.detectDeviceCapabilities();
-      setDeviceBiometricLabel(caps.biometricName);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const timer = setInterval(() => {
-      setCooldown((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [cooldown]);
-
-  const handleRequestOTP = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const switchTab = (nextTab: AuthTab) => {
+    setTab(nextTab);
     setErrorMessage(null);
-
-    const normalized = PhoneNormalizationService.normalize(phone);
-    if (!PhoneNormalizationService.isValidVietnamPhone(phone) && !normalized.startsWith("+")) {
-      setErrorMessage("Vui lòng nhập số điện thoại hợp lệ (Ví dụ: 0988 123 456).");
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const res = await OTPService.requestOTP(phone, "REGISTER_OR_LOGIN");
-      if (!res.success) {
-        setErrorMessage(res.error_message || "Không thể gửi mã xác minh. Vui lòng thử lại.");
-        setIsLoading(false);
-        return;
-      }
-
-      setCooldown(res.cooldown_seconds || 60);
-      if (res.demo_code) setDemoCode(res.demo_code);
-      setStep("OTP_INPUT");
-      setTimeout(() => {
-        inputRefs.current[0]?.focus();
-      }, 150);
-    } catch (err) {
-      setErrorMessage("Lỗi kết nối. Vui lòng thử lại.");
-    } finally {
-      setIsLoading(false);
-    }
+    setSuccessMessage(null);
   };
 
-  const handleVerifyOTP = async (codeToVerify?: string) => {
-    const fullCode = codeToVerify || otpDigits.join("");
-    if (fullCode.length < 6) {
-      setErrorMessage("Vui lòng nhập đủ 6 chữ số.");
-      return;
-    }
-
-    setIsLoading(true);
-    setErrorMessage(null);
-
-    try {
-      const res = await OTPService.verifyOTP(phone, fullCode);
-      if (!res.verified) {
-        setErrorMessage(res.error_message || "Mã xác minh không đúng.");
-        setIsLoading(false);
-        return;
-      }
-
-      const normalized = PhoneNormalizationService.normalize(phone);
-      const { user } = loginWithPhone(normalized);
-      setLoggedUser(user);
-
-      const isNew = !user.full_name || user.full_name === "Người Dùng Mới";
-
-      if (isNew) {
-        setShowWelcomeName(true);
-      } else {
-        router.push("/store");
-      }
-    } catch (err) {
-      setErrorMessage("Xác minh không thành công.");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleOtpChange = (index: number, value: string) => {
-    if (!/^\d*$/.test(value)) return;
-    const newDigits = [...otpDigits];
-    newDigits[index] = value.substring(value.length - 1);
-    setOtpDigits(newDigits);
-
-    if (value && index < 5) {
-      inputRefs.current[index + 1]?.focus();
-    }
-    if (newDigits.every((d) => d !== "")) {
-      handleVerifyOTP(newDigits.join(""));
-    }
-  };
-
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Backspace" && !otpDigits[index] && index > 0) {
-      inputRefs.current[index - 1]?.focus();
-    }
-  };
-
-  const handleOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").substring(0, 6);
-    if (pasted.length > 0) {
-      const newDigits = [...otpDigits];
-      for (let i = 0; i < pasted.length; i++) {
-        newDigits[i] = pasted[i];
-      }
-      setOtpDigits(newDigits);
-      if (pasted.length === 6) {
-        handleVerifyOTP(pasted);
-      } else {
-        inputRefs.current[Math.min(pasted.length, 5)]?.focus();
-      }
-    }
-  };
-
-  const handlePasskeyLogin = async () => {
-    setIsLoading(true);
     setErrorMessage(null);
+    setSuccessMessage(null);
 
+    if (!PhoneNormalizationService.isValidPhone(phone)) {
+      setErrorMessage("Số điện thoại không hợp lệ. Vui lòng nhập số điện thoại Việt Nam hoặc E.164 hợp lệ.");
+      return;
+    }
+
+    setIsLoading(true);
     try {
-      const res = await PasskeyClientService.authenticateWithPasskey(passkeys);
-      if (!res.success) {
-        setErrorMessage(res.error_message || "Không thể xác thực bằng Passkey.");
-        setIsLoading(false);
+      if (tab === "LOGIN") {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phone, password }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          setErrorMessage(data?.error || "Đăng nhập thất bại.");
+          return;
+        }
+        window.location.href = safeNext;
         return;
       }
 
-      if (res.credential_id) {
-        loginWithPasskey(res.credential_id);
-        router.push("/store");
+      if (tab === "REGISTER") {
+        if (password.length < 6) {
+          setErrorMessage("Mật khẩu phải có ít nhất 6 ký tự.");
+          return;
+        }
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            phone,
+            password,
+            full_name: fullName.trim() || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          setErrorMessage(data?.error || "Đăng ký thất bại.");
+          return;
+        }
+        clearSharedAuthState();
+        window.location.href = safeNext;
+        return;
       }
-    } catch (err) {
-      setErrorMessage("Xác thực Passkey thất bại. Vui lòng dùng số điện thoại.");
+
+      if (tab === "RESET") {
+        if (!resetCode.trim()) {
+          setErrorMessage("Vui lòng nhập mã đặt lại mật khẩu do Admin cung cấp.");
+          return;
+        }
+        if (newPassword.length < 6) {
+          setErrorMessage("Mật khẩu mới phải có ít nhất 6 ký tự.");
+          return;
+        }
+        const res = await fetch("/api/auth/reset-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            phone,
+            reset_code: resetCode.trim(),
+            new_password: newPassword,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          setErrorMessage(data?.error || "Không thể đặt lại mật khẩu.");
+          return;
+        }
+        clearSharedAuthState();
+        setTab("LOGIN");
+        setPassword("");
+        setResetCode("");
+        setNewPassword("");
+        setSuccessMessage(data?.message || "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.");
+      }
+    } catch {
+      setErrorMessage("Không thể kết nối máy chủ xác thực. Vui lòng thử lại.");
     } finally {
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950 font-sans flex items-center justify-center p-4 text-neutral-900 dark:text-neutral-100">
-      <div className="max-w-md w-full bg-white dark:bg-neutral-900 rounded-3xl p-6 sm:p-8 border border-neutral-200 dark:border-neutral-800 shadow-xl space-y-6">
+    <div className="min-h-screen flex items-center justify-center bg-neutral-50 dark:bg-neutral-950 p-4">
+      <div className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-xl p-6 sm:p-8 space-y-6">
+        {/* Brand Header */}
         <div className="text-center space-y-2">
-          <div className="w-14 h-14 rounded-2xl overflow-hidden bg-white dark:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700/80 flex items-center justify-center p-2 mx-auto shadow-sm">
-            <img
-              src="/icons/hinex-mark.png?v=2.1.0"
-              alt="Hinex"
-              className="w-full h-full object-contain"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).src = "/icons/icon-192.png";
-              }}
-            />
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#00A88F] text-white shadow-lg shadow-[#00A88F]/20">
+            <Store className="w-6 h-6" />
           </div>
-          <h2 className="text-xl font-black tracking-tight">Đăng Nhập / Tiếp Tục</h2>
-          <p className="text-xs text-neutral-500">
-            Đăng nhập tức thì bằng Số điện thoại hoặc Face ID / Vân tay không cần mật khẩu
+          <h1 className="text-xl font-black text-neutral-900 dark:text-neutral-100">
+            HINEX Commerce Platform
+          </h1>
+          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            Đăng nhập hoặc tạo tài khoản bằng Số điện thoại & Mật khẩu để mua hàng hoặc quản lý cửa hàng
           </p>
         </div>
 
+        {/* Mode Tabs */}
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-neutral-100 dark:bg-neutral-800 text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => switchTab("LOGIN")}
+            className={`py-2 px-2 rounded-xl transition-all cursor-pointer ${
+              tab === "LOGIN"
+                ? "bg-white dark:bg-neutral-900 text-[#00A88F] dark:text-[#00D1C2] shadow-xs"
+                : "text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white"
+            }`}
+          >
+            Đăng nhập
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab("REGISTER")}
+            className={`py-2 px-2 rounded-xl transition-all cursor-pointer ${
+              tab === "REGISTER"
+                ? "bg-white dark:bg-neutral-900 text-[#00A88F] dark:text-[#00D1C2] shadow-xs"
+                : "text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white"
+            }`}
+          >
+            Đăng ký
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab("RESET")}
+            className={`py-2 px-2 rounded-xl transition-all cursor-pointer ${
+              tab === "RESET"
+                ? "bg-white dark:bg-neutral-900 text-[#00A88F] dark:text-[#00D1C2] shadow-xs"
+                : "text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white"
+            }`}
+          >
+            Đặt lại MK
+          </button>
+        </div>
+
         {errorMessage && (
-          <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2.5">
+          <div
+            role="alert"
+            className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300 flex items-start gap-2"
+          >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <p className="flex-1 font-medium leading-relaxed">{errorMessage}</p>
+            <span>{errorMessage}</span>
           </div>
         )}
 
-        {/* STEP 1: PHONE INPUT */}
-        {step === "PHONE_INPUT" && (
-          <div className="space-y-4">
-            <form onSubmit={handleRequestOTP} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                  Số điện thoại
+        {successMessage && (
+          <div
+            role="status"
+            className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-start gap-2"
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{successMessage}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {tab === "REGISTER" && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                Họ và tên / Tên hiển thị
+              </label>
+              <input
+                type="text"
+                placeholder="Nhập họ và tên của bạn"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-950/70 border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:border-[#00A88F] dark:focus:border-[#00A88F] focus:ring-2 focus:ring-[#00A88F]/30 outline-none transition-colors"
+              />
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+              <Phone className="w-3.5 h-3.5 text-[#00A88F]" />
+              <span>Số điện thoại *</span>
+            </label>
+            <input
+              type="tel"
+              required
+              placeholder="Nhập số điện thoại"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-950/70 border border-neutral-200 dark:border-neutral-800 text-sm font-mono text-neutral-900 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:border-[#00A88F] dark:focus:border-[#00A88F] focus:ring-2 focus:ring-[#00A88F]/30 outline-none transition-colors"
+            />
+          </div>
+
+          {tab !== "RESET" ? (
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-[#00A88F]" />
+                <span>Mật khẩu *</span>
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder={tab === "LOGIN" ? "Nhập mật khẩu" : "Nhập mật khẩu (tối thiểu 6 ký tự)"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-950/70 border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:border-[#00A88F] dark:focus:border-[#00A88F] focus:ring-2 focus:ring-[#00A88F]/30 outline-none transition-colors"
+              />
+            </div>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Mã đặt lại mật khẩu (do Admin cấp) *</span>
                 </label>
-                <div className="relative flex items-center">
-                  <div className="absolute left-3.5 flex items-center gap-1.5 pointer-events-none text-neutral-500 font-bold text-xs">
-                    <span>🇻🇳 +84</span>
-                    <span className="text-neutral-300 dark:text-neutral-700">|</span>
-                  </div>
-                  <input
-                    type="tel"
-                    autoFocus
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="w-full pl-20 pr-4 py-3 text-base sm:text-sm font-semibold rounded-2xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:ring-2 focus:ring-blue-500 outline-hidden transition-all"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isLoading || !phone.trim()}
-                className="w-full py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-98 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer min-h-[44px]"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>ĐANG GỬI MÃ...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>TIẾP TỤC VỚI SỐ ĐIỆN THOẠI</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </form>
-
-            {isPasskeySupported && passkeys.length > 0 && (
-              <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 text-center space-y-2">
-                <p className="text-[11px] text-neutral-400">hoặc đăng nhập nhanh bằng</p>
-                <button
-                  type="button"
-                  onClick={handlePasskeyLogin}
-                  disabled={isLoading}
-                  className="w-full py-2.5 px-4 rounded-2xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-200 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer min-h-[44px]"
-                >
-                  <Fingerprint className="w-4 h-4 text-blue-600" />
-                  <span>Đăng nhập bằng {deviceBiometricLabel}</span>
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* STEP 2: OTP INPUT */}
-        {step === "OTP_INPUT" && (
-          <div className="space-y-5">
-            <div className="text-center space-y-1">
-              <p className="text-xs text-neutral-500">Mã xác minh 6 số đã được gửi tới:</p>
-              <p className="text-sm font-black font-mono text-neutral-900 dark:text-neutral-100">
-                {PhoneNormalizationService.maskPhone(phone)}
-              </p>
-            </div>
-
-            {demoCode && (
-              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 text-[11px] text-amber-800 dark:text-amber-300 text-center flex items-center justify-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                <span>Mã thử nghiệm Public Test: <strong>{demoCode}</strong></span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-center gap-2 sm:gap-2.5" onPaste={handleOtpPaste}>
-              {otpDigits.map((digit, idx) => (
                 <input
-                  key={idx}
-                  ref={(el) => {
-                    inputRefs.current[idx] = el;
-                  }}
                   type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={1}
-                  value={digit}
-                  onChange={(e) => handleOtpChange(idx, e.target.value)}
-                  onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                  className="w-11 h-13 sm:w-12 sm:h-14 text-center text-xl font-black font-mono rounded-2xl bg-neutral-50 dark:bg-neutral-800 border-2 border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 outline-hidden transition-all"
+                  required
+                  placeholder="Nhập mã đặt lại mật khẩu"
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-950/70 border border-neutral-200 dark:border-neutral-800 text-sm font-mono uppercase text-neutral-900 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:border-[#00A88F] dark:focus:border-[#00A88F] focus:ring-2 focus:ring-[#00A88F]/30 outline-none transition-colors"
                 />
-              ))}
-            </div>
+                <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                  Mã dùng 1 lần, có hiệu lực 15 phút sau khi Admin xác minh trực tiếp.
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[#00A88F]" />
+                  <span>Mật khẩu mới *</span>
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="Nhập mật khẩu mới (tối thiểu 6 ký tự)"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-950/70 border border-neutral-200 dark:border-neutral-800 text-sm text-neutral-900 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:border-[#00A88F] dark:focus:border-[#00A88F] focus:ring-2 focus:ring-[#00A88F]/30 outline-none transition-colors"
+                />
+              </div>
+            </>
+          )}
 
-            <button
-              type="button"
-              disabled={isLoading || otpDigits.some((d) => !d)}
-              onClick={() => handleVerifyOTP()}
-              className="w-full py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-98 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer min-h-[44px]"
-            >
-              {isLoading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>ĐANG XÁC MINH...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>XÁC NHẬN MÃ OTP</span>
-                </>
-              )}
-            </button>
+          <button
+            type="submit"
+            disabled={isLoading}
+            className="w-full py-3 rounded-2xl bg-[#00A88F] hover:bg-[#007C73] text-white font-bold text-sm shadow-lg shadow-[#00A88F]/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+          >
+            {isLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : tab === "REGISTER" ? (
+              <UserPlus className="w-4 h-4" />
+            ) : tab === "RESET" ? (
+              <KeyRound className="w-4 h-4" />
+            ) : (
+              <ArrowRight className="w-4 h-4" />
+            )}
+            <span>
+              {tab === "LOGIN"
+                ? "Đăng nhập"
+                : tab === "REGISTER"
+                ? "Đăng ký tài khoản"
+                : "Xác nhận đặt lại mật khẩu"}
+            </span>
+          </button>
+        </form>
 
-            <div className="flex items-center justify-between text-xs pt-1 border-t border-neutral-100 dark:border-neutral-800">
-              <button
-                type="button"
-                onClick={() => setStep("PHONE_INPUT")}
-                className="text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 font-medium"
-              >
-                ← Đổi số điện thoại
-              </button>
-
-              <button
-                type="button"
-                disabled={cooldown > 0 || isLoading}
-                onClick={() => handleRequestOTP()}
-                className={`font-bold ${
-                  cooldown > 0
-                    ? "text-neutral-400 cursor-not-allowed"
-                    : "text-blue-600 hover:text-blue-700 cursor-pointer"
-                }`}
-              >
-                {cooldown > 0 ? `Gửi lại mã (${cooldown}s)` : "Gửi lại mã"}
-              </button>
-            </div>
-          </div>
-        )}
+        <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400">
+          <span className="inline-flex items-center gap-1">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Phiên cookie HttpOnly bảo mật</span>
+          </span>
+          <Link href="/lookup" className="text-[#00A88F] dark:text-[#00D1C2] hover:underline font-semibold">
+            Tra cứu đơn công khai ↗
+          </Link>
+        </div>
       </div>
-
-      {/* Name Onboarding Modal */}
-      {loggedUser && (
-        <WelcomeNameModal
-          isOpen={showWelcomeName}
-          onClose={() => setShowWelcomeName(false)}
-          onFinish={() => {
-            setShowWelcomeName(false);
-            setShowPasskeyPrompt(true);
-          }}
-          user={loggedUser}
-        />
-      )}
-
-      {/* Passkey Setup Prompt */}
-      {loggedUser && (
-        <PasskeyPromptModal
-          isOpen={showPasskeyPrompt}
-          onClose={() => {
-            setShowPasskeyPrompt(false);
-            router.push("/store");
-          }}
-          user={loggedUser}
-        />
-      )}
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-neutral-50 dark:bg-neutral-950 text-xs text-neutral-500">
+          Đang tải trang đăng nhập...
+        </div>
+      }
+    >
+      <LoginFormContent />
+    </Suspense>
   );
 }

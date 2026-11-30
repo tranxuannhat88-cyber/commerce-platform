@@ -29,6 +29,7 @@ import {
 import { useCommerceStore } from "@/lib/db/store";
 import { UserRole, OrganizationType } from "@/types";
 import { MediaUploadDropzone } from "@/components/shared/media-upload-dropzone";
+import { DarkSelect } from "@/components/shared/dark-select";
 import { CreateOrgModal } from "@/components/dashboard/create-org-modal";
 import { PersonalTeamNoticeModal } from "@/components/dashboard/personal-team-notice-modal";
 
@@ -36,6 +37,7 @@ export default function SettingsPage() {
   const {
     organization,
     organizations,
+    organizationMembers,
     updateOrganization,
     currentUser,
     updateUserProfile,
@@ -193,11 +195,32 @@ export default function SettingsPage() {
     }
   };
 
-  const teamMembers = [
-    { name: currentUser?.full_name || "Trần Xuân Nhật", email: currentUser?.primary_phone || "nhat.tx@invamax.com", role: (currentContext.role || "OWNER") as UserRole, status: "Active" },
-    { name: "Trần Thị Mai", email: "mai.tt@2k-tech.vn", role: "SALES" as UserRole, status: "Active" },
-    { name: "Lê Hoàng Long", email: "long.lh@2k-tech.vn", role: "WAREHOUSE" as UserRole, status: "Active" },
-  ];
+  const teamMembers = organizationMembers
+    .filter((m) => m.organization_id === organization.id)
+    .map((m) => {
+      const isSelf = m.user_id === currentUser?.id;
+      const memberAny = m as unknown as {
+        display_name?: string;
+        full_name?: string;
+        email?: string;
+        phone?: string;
+        status?: string;
+      };
+      return {
+        name:
+          (isSelf ? currentUser?.full_name : undefined) ||
+          memberAny.display_name ||
+          memberAny.full_name ||
+          m.user_id,
+        email:
+          (isSelf ? currentUser?.primary_phone : undefined) ||
+          memberAny.email ||
+          memberAny.phone ||
+          m.user_id,
+        role: (m.role || "STAFF") as UserRole,
+        status: memberAny.status || "Active",
+      };
+    });
 
   return (
     <div className="space-y-6 max-w-4xl pb-20">
@@ -442,17 +465,15 @@ export default function SettingsPage() {
               </div>
             ) : (
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
-                <select
+                <DarkSelect
                   value={selectedTargetOrgId}
-                  onChange={(e) => setSelectedTargetOrgId(e.target.value)}
-                  className="px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-xs font-medium text-neutral-900 dark:text-neutral-100 flex-1 outline-none"
-                >
-                  {organizations.map((org) => (
-                    <option key={org.id} value={org.id}>
-                      Chuyển sang: {org.short_name ? `${org.short_name} - ${org.name}` : org.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setSelectedTargetOrgId(val)}
+                  className="flex-1"
+                  options={organizations.map((org) => ({
+                    value: org.id,
+                    label: `Chuyển sang: ${org.short_name ? `${org.short_name} - ${org.name}` : org.name}`,
+                  }))}
+                />
 
                 <button
                   type="button"
@@ -657,12 +678,19 @@ export default function SettingsPage() {
                 <Users className="w-4 h-4 text-blue-600" />
                 <span>Thành viên & Phân Quyền ({teamMembers.length} người)</span>
               </h3>
-              <button
-                type="button"
-                className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition-all cursor-pointer"
-              >
-                + Mời Thành Viên
-              </button>
+              <div className="flex flex-col items-end gap-1">
+                <button
+                  type="button"
+                  disabled
+                  title="Tính năng mời thành viên chưa hỗ trợ"
+                  className="px-3 py-1.5 rounded-xl bg-neutral-200 dark:bg-neutral-800 text-neutral-500 font-bold text-xs cursor-not-allowed opacity-70"
+                >
+                  + Mời Thành Viên
+                </button>
+                <span className="text-[10px] text-neutral-500">
+                  Tính năng mời thành viên chưa hỗ trợ
+                </span>
+              </div>
             </div>
 
             <div className="divide-y divide-neutral-100 dark:divide-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden text-xs">

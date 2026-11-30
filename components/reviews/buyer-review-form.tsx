@@ -150,7 +150,7 @@ export function BuyerReviewForm({
           value={comment}
           onChange={(e) => setComment(e.target.value)}
           placeholder="Chia sẻ trải nghiệm mua hàng thực tế của bạn để xây dựng cộng đồng thương mại tin cậy..."
-          className="w-full p-3 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+          className="w-full p-3 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 resize-none"
         />
       </div>
 

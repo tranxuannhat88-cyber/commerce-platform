@@ -39,3 +39,15 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local runtime data, test fixtures, logs & uploaded media
+/data/*.json
+/data/.*.json
+/data/fixture-backups/
+/logs/
+/public/uploads/
+/docs/evidence/
+/docs/qa-seller-buyer-flow-2026-11-19/
+/docs/word-export-2026-11-19/
+BASELINE-SHA256.txt
+

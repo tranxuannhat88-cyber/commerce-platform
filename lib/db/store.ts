@@ -1,5 +1,7 @@
 "use client";
 
+import { triggerNotificationAlert } from "@/lib/client/notification-sound";
+
 import { useState, useEffect } from "react";
 import {
   Organization,
@@ -56,6 +58,9 @@ import { ReviewRevealService } from "@/lib/services/review-reveal-service";
 import { ReviewEligibilityService } from "@/lib/services/review-eligibility-service";
 import { GuestIdentityService } from "@/lib/services/guest-identity-service";
 import { GuestClaimService } from "@/lib/services/guest-claim-service";
+import { computeFinancialMetrics } from "@/lib/finance/financial-metrics";
+import { clearCartsOnNormalLogout } from "@/lib/client/buyer-cart-storage";
+import { ACTIVE_USER_MARKER_KEY } from "@/lib/client/draft-namespace";
 
 import {
   INITIAL_PERSONAL_ACTOR,
@@ -126,6 +131,34 @@ import { computeSHA256, quickSyncHash } from "@/core/verification/hasher";
 import { MerkleTree } from "@/core/verification/merkle";
 import { defaultBlockchainProvider } from "@/core/verification/blockchain-adapter";
 import { SyncBridgeService } from "./sync-bridge";
+import { checkLocalSessionModeEnabled, submitGuestCommand, submitSellerCommand } from "@/lib/client/order-api";
+import { getTrustedServerRevision, rememberServerRevision, shouldApplyServerSnapshot } from "@/lib/client/server-revision";
+import { PreviousOperationRecoveredError } from "@/lib/client/operation-recovery";
+import {
+  buildDraftStorageKey,
+  clearSharedCommerceCaches,
+  readNamespacedDraft,
+  removeNamespacedDraft,
+  syncActiveUserCacheBoundary,
+  writeNamespacedDraft,
+} from "@/lib/client/draft-namespace";
+import {
+  cancelAddonRenewalOnServer,
+  cancelBillingRenewalOnServer,
+  confirmBillingOrderOnServer,
+  createBillingOrderOnServer,
+  fetchActorBillingState,
+  invalidateBillingStateCache,
+  reactivateBillingRenewalOnServer,
+  switchBillingPlanOnServer,
+} from "@/lib/client/billing-api";
+
+export {
+  buildDraftStorageKey,
+  readNamespacedDraft,
+  writeNamespacedDraft,
+  removeNamespacedDraft,
+};
 
 const STORAGE_KEYS = {
   PERSONAL_ACTOR: "commerce_personal_actor",
@@ -174,6 +207,40 @@ const STORAGE_KEYS = {
   DELETED_OFFERS: "commerce_deleted_offers",
 };
 
+export const SHARED_COMMERCE_STORAGE_KEYS = Object.values(STORAGE_KEYS);
+
+export function isPublicStorefrontBrowserPath(pathname: string): boolean {
+  if (!pathname) return false;
+  if (
+    pathname === "/login" ||
+    pathname === "/lookup" ||
+    pathname === "/pricing" ||
+    pathname.startsWith("/s/") ||
+    pathname.startsWith("/o/") ||
+    pathname.startsWith("/seller/") ||
+    pathname.startsWith("/review/") ||
+    pathname.startsWith("/transaction/") ||
+    pathname.startsWith("/verify")
+  ) {
+    return true;
+  }
+  return (
+    /^\/[^/]+\/o\/[^/]+/.test(pathname) ||
+    /^\/[^/]+\/checkout\/?$/.test(pathname) ||
+    /^\/[^/]+\/order\/[^/]+/.test(pathname)
+  );
+}
+
+export function clearSharedAuthState() {
+  if (typeof window === "undefined") return;
+  invalidateSharedFullStateCache();
+  invalidateBillingStateCache();
+  sharedPollAuthStopped = true;
+  const prevUserId = window.localStorage.getItem(ACTIVE_USER_MARKER_KEY);
+  clearSharedCommerceCaches(window.localStorage, SHARED_COMMERCE_STORAGE_KEYS);
+  clearCartsOnNormalLogout(window.localStorage, prevUserId);
+}
+
 function getStored<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
   try {
@@ -185,11 +252,18 @@ function getStored<T>(key: string, fallback: T): T {
   }
 }
 
+function dispatchStorageUpdate(key: string): void {
+  if (typeof window === "undefined") return;
+  window.setTimeout(() => {
+    window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key } }));
+  }, 0);
+}
+
 function setStored<T>(key: string, value: T): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(key, JSON.stringify(value));
-    window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key } }));
+    dispatchStorageUpdate(key);
   } catch (e: any) {
     console.warn(`Storage quota notice on ${key}, clearing cache...`, e);
     try {
@@ -202,11 +276,206 @@ function setStored<T>(key: string, value: T): void {
       localStorage.removeItem(STORAGE_KEYS.MOVEMENTS);
       localStorage.removeItem(STORAGE_KEYS.NOTIFICATIONS);
       localStorage.setItem(key, JSON.stringify(value));
-      window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key } }));
+      dispatchStorageUpdate(key);
     } catch (retryErr) {
       console.error(`Critical storage save error for ${key}:`, retryErr);
     }
   }
+}
+
+export function createEmptyContextStore(
+  actorId: string,
+  actorType: "PERSONAL" | "ORGANIZATION" = "ORGANIZATION"
+): Store {
+  const safeId = !actorId || actorId === "actor_empty" ? "" : `store_${actorId}`;
+  return {
+    id: safeId,
+    owner_actor_id: actorId,
+    owner_actor_type: actorType,
+    organization_id: actorId,
+    store_name: "",
+    slug: "",
+    description: "",
+    phone: "",
+    email: "",
+    address: "",
+    is_active: true,
+    created_at: new Date(0).toISOString(),
+    updated_at: new Date(0).toISOString(),
+  };
+}
+
+export function doesStoreBelongToContext(
+  candidate: Store | null | undefined,
+  ctx: Pick<WorkContext, "actor_id" | "context_type" | "organization_id">
+): boolean {
+  if (!candidate) return false;
+  if (ctx.context_type === "ORGANIZATION") {
+    const targetOrgId = ctx.organization_id || ctx.actor_id;
+    return (
+      candidate.organization_id === targetOrgId ||
+      (candidate.owner_actor_type === "ORGANIZATION" && candidate.owner_actor_id === targetOrgId)
+    );
+  }
+  if (candidate.owner_actor_type === "ORGANIZATION" && candidate.organization_id !== ctx.actor_id) {
+    return false;
+  }
+  if (
+    candidate.owner_actor_id &&
+    ctx.actor_id &&
+    ctx.actor_id !== "actor_empty" &&
+    candidate.owner_actor_id !== ctx.actor_id &&
+    candidate.organization_id !== ctx.actor_id
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function resolveContextStore(
+  ctx: Pick<WorkContext, "actor_id" | "context_type" | "organization_id">,
+  activeStore: Store,
+  storesByActor?: Record<string, Store>
+): Store {
+  const targetKey = ctx.context_type === "ORGANIZATION" ? ctx.organization_id || ctx.actor_id : ctx.actor_id;
+  const cachedStore = storesByActor?.[targetKey];
+  if (cachedStore && doesStoreBelongToContext(cachedStore, ctx)) {
+    return cachedStore;
+  }
+  if (doesStoreBelongToContext(activeStore, ctx)) {
+    return activeStore;
+  }
+  return createEmptyContextStore(targetKey, ctx.context_type);
+}
+
+let sharedPullInFlight: Promise<Awaited<ReturnType<typeof SyncBridgeService.pullFullStateFromServer>> | null> | null = null;
+let sharedPullCached: { at: number; data: Awaited<ReturnType<typeof SyncBridgeService.pullFullStateFromServer>> | null } | null = null;
+let sharedRfqInFlight: Promise<any> | null = null;
+let sharedRfqCached: { at: number; data: any } | null = null;
+let sharedRevInFlight: Promise<number | null> | null = null;
+let sharedRevCached: { at: number; revision: number | null } | null = null;
+let sharedAuthMeInFlight: Promise<any> | null = null;
+let sharedAuthMeCached: { at: number; data: any } | null = null;
+let sharedLocalModeDisabled = false;
+let sharedPollAuthStopped = false;
+let sharedGuestSessionInFlight: Promise<boolean> | null = null;
+let sharedGuestSessionReady: boolean | null = null;
+
+export function invalidateSharedFullStateCache() {
+  sharedPullCached = null;
+  sharedRfqCached = null;
+  sharedRevCached = null;
+  sharedAuthMeCached = null;
+  sharedPollAuthStopped = false;
+  invalidateBillingStateCache();
+}
+
+async function fetchRevisionShared(): Promise<number | null> {
+  const now = Date.now();
+  if (sharedRevCached && now - sharedRevCached.at < 20_000) {
+    return sharedRevCached.revision;
+  }
+  if (sharedRevInFlight) return sharedRevInFlight;
+  sharedRevInFlight = fetch("/api/sync/revision", { credentials: "same-origin", cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      const rev = data?.success && typeof data.revision === "number" ? data.revision : null;
+      sharedRevCached = { at: Date.now(), revision: rev };
+      return rev;
+    })
+    .catch(() => null)
+    .finally(() => {
+      sharedRevInFlight = null;
+    });
+  return sharedRevInFlight;
+}
+
+async function pullRfqShared(): Promise<any> {
+  const now = Date.now();
+  if (sharedRfqCached && now - sharedRfqCached.at < 6000) {
+    return sharedRfqCached.data;
+  }
+  if (sharedRfqInFlight) return sharedRfqInFlight;
+  sharedRfqInFlight = fetch("/api/rfq/requests", { credentials: "same-origin", cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      sharedRfqCached = { at: Date.now(), data };
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      sharedRfqInFlight = null;
+    });
+  return sharedRfqInFlight;
+}
+
+async function fetchAuthMeShared(): Promise<any> {
+  const now = Date.now();
+  if (sharedAuthMeCached && now - sharedAuthMeCached.at < 10_000) {
+    return sharedAuthMeCached.data;
+  }
+  if (sharedAuthMeInFlight) return sharedAuthMeInFlight;
+  sharedAuthMeInFlight = fetch("/api/auth/me", { cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      sharedAuthMeCached = { at: Date.now(), data };
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      sharedAuthMeInFlight = null;
+    });
+  return sharedAuthMeInFlight;
+}
+
+async function pullFullStateShared(): Promise<Awaited<ReturnType<typeof SyncBridgeService.pullFullStateFromServer>> | null> {
+  const now = Date.now();
+  if (sharedPullCached && now - sharedPullCached.at < 6000) {
+    return sharedPullCached.data;
+  }
+  if (sharedPullInFlight) return sharedPullInFlight;
+  sharedPullInFlight = SyncBridgeService.pullFullStateFromServer()
+    .then((data) => {
+      sharedPullCached = { at: Date.now(), data };
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      sharedPullInFlight = null;
+    });
+  return sharedPullInFlight;
+}
+
+async function probeGuestLocalSessionOnce(): Promise<boolean> {
+  if (sharedLocalModeDisabled) return false;
+  if (sharedGuestSessionReady === true) return true;
+  const localEnabled = await checkLocalSessionModeEnabled();
+  if (localEnabled === false) {
+    sharedLocalModeDisabled = true;
+    sharedGuestSessionReady = false;
+    return false;
+  }
+  if (sharedGuestSessionInFlight) return sharedGuestSessionInFlight;
+  sharedGuestSessionInFlight = fetch("/api/local/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({ role: "guest" }),
+  })
+    .then((res) => {
+      if (res.status === 403) {
+        sharedLocalModeDisabled = true;
+        sharedGuestSessionReady = false;
+        return false;
+      }
+      sharedGuestSessionReady = res.ok;
+      return res.ok;
+    })
+    .catch(() => false)
+    .finally(() => {
+      sharedGuestSessionInFlight = null;
+    });
+  return sharedGuestSessionInFlight;
 }
 
 export function useCommerceStore() {
@@ -276,6 +545,116 @@ export function useCommerceStore() {
     }
 
     const storedUser = getStored<UserIdentity | null>(STORAGE_KEYS.USER, INITIAL_USER_IDENTITY);
+    const onPublicPath =
+      typeof window !== "undefined" && isPublicStorefrontBrowserPath(window.location.pathname);
+
+    const authPromise: Promise<any> =
+      typeof window !== "undefined" && !(onPublicPath && !storedUser)
+        ? fetchAuthMeShared()
+            .then((data) => {
+              if (!data?.success || !data?.user) return data;
+              sharedPollAuthStopped = false;
+              const switched = syncActiveUserCacheBoundary(
+            window.localStorage,
+            data.user.id,
+            SHARED_COMMERCE_STORAGE_KEYS
+          );
+          if (switched) {
+            invalidateSharedFullStateCache();
+            setOrdersState([]);
+            setProductsState([]);
+            setOffersState([]);
+            setPartiesState([]);
+            setLedgerState([]);
+            setExpensesState([]);
+            setNotificationsState([]);
+          }
+          const resolvedPersonalId = data.user.personal_actor_id || data.user.id;
+          const prevPersonal = getStored<PersonalActor>(STORAGE_KEYS.PERSONAL_ACTOR, INITIAL_PERSONAL_ACTOR);
+          const nextPersonal: PersonalActor = {
+            ...prevPersonal,
+            id: resolvedPersonalId,
+            user_id: data.user.id,
+            display_name: data.user.full_name || prevPersonal.display_name || "Thành viên",
+            avatar_url: prevPersonal.avatar_url,
+          };
+          setPersonalActorState(nextPersonal);
+          setStored(STORAGE_KEYS.PERSONAL_ACTOR, nextPersonal);
+          if (!storedActiveContext || storedActiveContext.actor_id === "actor_empty") {
+            const nextActorId = data.session?.active_actor_id || resolvedPersonalId;
+            const nextType = data.session?.active_actor_type === "ORGANIZATION" ? "ORGANIZATION" : "PERSONAL";
+            const nextCtx: WorkContext = {
+              actor_id: nextActorId,
+              context_type: nextType,
+              organization_id: nextType === "ORGANIZATION" ? nextActorId : undefined,
+              display_name: data.user.full_name || "Cá nhân",
+              role: "OWNER",
+              plan_code: "FREE",
+              is_active: true,
+            };
+            setCurrentContextState(nextCtx);
+            setStored(STORAGE_KEYS.ACTIVE_CONTEXT, nextCtx);
+          }
+          setCurrentUserState((prev) => {
+            const now = new Date().toISOString();
+            return {
+              user_code: prev?.user_code || data.user.id,
+              status: prev?.status || "ACTIVE",
+              is_phone_verified: prev?.is_phone_verified ?? true,
+              is_email_verified: prev?.is_email_verified ?? false,
+              created_at: prev?.created_at || now,
+              updated_at: now,
+              avatar_url: prev?.avatar_url,
+              id: data.user.id,
+              full_name: data.user.full_name || prev?.full_name || "Thành viên",
+              primary_phone: data.user.phone_normalized || prev?.primary_phone || "",
+              primary_email: data.user.primary_email ?? prev?.primary_email,
+            };
+          });
+          const billingActorId =
+            storedActiveContext?.actor_id || data.user.personal_actor_id || data.user.id;
+          fetchActorBillingState(billingActorId)
+            .then((snap) => {
+              const resolvedSub: Subscription = snap.subscription || {
+                ...INITIAL_SUBSCRIPTION_PERSONAL,
+                actor_id: billingActorId,
+                actor_name: data.user.full_name || "Cá nhân",
+                plan_id: "plan-free",
+                plan_code: "FREE",
+                status: "ACTIVE",
+                billing_period: "MONTHLY",
+                items: [],
+                updated_at: new Date().toISOString(),
+              };
+              setSubscriptionState(resolvedSub);
+              setStored(STORAGE_KEYS.SUBSCRIPTION, resolvedSub);
+              const nextSubs = BillingService.upsertSubscriptionInList(
+                getStored<Subscription[]>(STORAGE_KEYS.SUBSCRIPTIONS, INITIAL_SUBSCRIPTIONS),
+                resolvedSub
+              );
+              setSubscriptionsState(nextSubs);
+              setStored(STORAGE_KEYS.SUBSCRIPTIONS, nextSubs);
+              const curCtx = getStored<WorkContext | null>(STORAGE_KEYS.ACTIVE_CONTEXT, null);
+              if (curCtx && curCtx.actor_id === billingActorId) {
+                const nextCtx = { ...curCtx, plan_code: resolvedSub.plan_code };
+                setCurrentContextState(nextCtx);
+                setStored(STORAGE_KEYS.ACTIVE_CONTEXT, nextCtx);
+              }
+              setBillingOrdersState(snap.orders);
+              setBillingInvoicesState(snap.invoices);
+              writeNamespacedDraft(
+                window.localStorage,
+                data.user.id,
+                billingActorId,
+                "billing_cache",
+                snap
+              );
+            })
+            .catch(() => {});
+          return data;
+        })
+        .catch(() => null)
+        : Promise.resolve(null);
     const storedPersonal = getStored<PersonalActor>(STORAGE_KEYS.PERSONAL_ACTOR, INITIAL_PERSONAL_ACTOR);
     const storedOrgs = getStored<Organization[]>(STORAGE_KEYS.ORGANIZATIONS, INITIAL_ORGANIZATIONS);
     const storedMembers = getStored<OrganizationMember[]>(STORAGE_KEYS.ORGANIZATION_MEMBERS, INITIAL_ORGANIZATION_MEMBERS);
@@ -300,26 +679,38 @@ export function useCommerceStore() {
     setOrgMembersState(storedMembers);
     setSubscriptionsState(storedSubs);
 
+    const storedActiveSub = getStored<Subscription | null>(STORAGE_KEYS.SUBSCRIPTION, null);
+    let resolvedInitialCtx: WorkContext;
     if (storedActiveContext) {
       if (storedActiveContext.context_type === "PERSONAL") {
         const updatedPersonalCtx: WorkContext = {
           ...storedActiveContext,
           display_name: effectiveUserName,
         };
+        resolvedInitialCtx = updatedPersonalCtx;
         setCurrentContextState(updatedPersonalCtx);
-        const sub = storedSubs.find((s) => s.actor_id === storedPersonal.id) || INITIAL_SUBSCRIPTION_PERSONAL;
+        const sub =
+          BillingService.resolveLatestActorSubscription(storedPersonal.id, storedActiveSub, storedSubs) ||
+          INITIAL_SUBSCRIPTION_PERSONAL;
         setSubscriptionState(sub);
       } else if (storedActiveContext.organization_id) {
         const matchingOrg = storedOrgs.find((o) => o.id === storedActiveContext.organization_id) || storedOrgs[0];
         if (matchingOrg) {
           setOrgState(matchingOrg);
-          setCurrentContextState({
+          resolvedInitialCtx = {
             ...storedActiveContext,
             display_name: matchingOrg.short_name || matchingOrg.name,
-          });
+          };
+          setCurrentContextState(resolvedInitialCtx);
+        } else {
+          resolvedInitialCtx = storedActiveContext;
         }
-        const sub = storedSubs.find((s) => s.actor_id === matchingOrg?.id);
+        const sub = matchingOrg
+          ? BillingService.resolveLatestActorSubscription(matchingOrg.id, storedActiveSub, storedSubs)
+          : null;
         if (sub) setSubscriptionState(sub);
+      } else {
+        resolvedInitialCtx = storedActiveContext;
       }
     } else {
       const defaultCtx: WorkContext = {
@@ -329,12 +720,19 @@ export function useCommerceStore() {
         plan_code: "FREE",
         is_active: true,
       };
+      resolvedInitialCtx = defaultCtx;
       setCurrentContextState(defaultCtx);
       setOrgState(getStored(STORAGE_KEYS.ORGANIZATION, INITIAL_ORGANIZATION));
       setSubscriptionState(getStored(STORAGE_KEYS.SUBSCRIPTION, INITIAL_SUBSCRIPTION_PERSONAL));
     }
 
-    setStoreState(getStored(STORAGE_KEYS.STORE, INITIAL_STORE));
+    const storedStore = getStored(STORAGE_KEYS.STORE, INITIAL_STORE);
+    const storedStoresMap = getStored<Record<string, Store>>(STORAGE_KEYS.STORES, {});
+    if (storedStore && !storedStoresMap[effectivePersonalActor.id] && doesStoreBelongToContext(storedStore, { actor_id: effectivePersonalActor.id, context_type: "PERSONAL" })) {
+      storedStoresMap[effectivePersonalActor.id] = storedStore;
+      setStored(STORAGE_KEYS.STORES, storedStoresMap);
+    }
+    setStoreState(resolveContextStore(resolvedInitialCtx, storedStore, storedStoresMap));
     setCategoriesState(getStored(STORAGE_KEYS.CATEGORIES, INITIAL_CATEGORIES));
     setCollectionsState(getStored(STORAGE_KEYS.COLLECTIONS, INITIAL_COLLECTIONS));
     const rawOffers = getStored<Offer[]>(STORAGE_KEYS.OFFERS, INITIAL_OFFERS);
@@ -377,8 +775,8 @@ export function useCommerceStore() {
     setPaymentAccountsState(getStored(STORAGE_KEYS.PAYMENT_ACCOUNTS, INITIAL_PAYMENT_ACCOUNTS));
     setCurrentSessionState(getStored(STORAGE_KEYS.SESSION, INITIAL_AUTH_SESSION));
     setPasskeysState(getStored(STORAGE_KEYS.PASSKEYS, INITIAL_PASSKEYS));
-    setBillingOrdersState(getStored(STORAGE_KEYS.BILLING_ORDERS, INITIAL_BILLING_ORDERS));
-    setBillingInvoicesState(getStored(STORAGE_KEYS.BILLING_INVOICES, INITIAL_BILLING_INVOICES));
+    setBillingOrdersState([]);
+    setBillingInvoicesState([]);
     setReviewsState(getStored(STORAGE_KEYS.REVIEWS, []));
     setReviewReportsState(getStored(STORAGE_KEYS.REVIEW_REPORTS, []));
     setActorReviewStatsState(getStored(STORAGE_KEYS.ACTOR_REVIEW_STATS, {}));
@@ -399,9 +797,12 @@ export function useCommerceStore() {
         case STORAGE_KEYS.PRODUCTS:
           setProductsState(getStored(STORAGE_KEYS.PRODUCTS, INITIAL_PRODUCTS));
           break;
-        case STORAGE_KEYS.STORE:
-          setStoreState(getStored(STORAGE_KEYS.STORE, INITIAL_STORE));
+        case STORAGE_KEYS.STORE: {
+          const latestCtx = getStored<WorkContext>(STORAGE_KEYS.ACTIVE_CONTEXT, currentContext) || currentContext;
+          const latestStoresMap = getStored<Record<string, Store>>(STORAGE_KEYS.STORES, {});
+          setStoreState(resolveContextStore(latestCtx, getStored(STORAGE_KEYS.STORE, INITIAL_STORE), latestStoresMap));
           break;
+        }
         case STORAGE_KEYS.REVIEWS:
           setReviewsState(getStored(STORAGE_KEYS.REVIEWS, []));
           break;
@@ -418,6 +819,7 @@ export function useCommerceStore() {
           const pLatest = getStored<PersonalActor>(STORAGE_KEYS.PERSONAL_ACTOR, INITIAL_PERSONAL_ACTOR);
           const oListLatest = getStored<Organization[]>(STORAGE_KEYS.ORGANIZATIONS, INITIAL_ORGANIZATIONS);
           const mListLatest = getStored<OrganizationMember[]>(STORAGE_KEYS.ORGANIZATION_MEMBERS, INITIAL_ORGANIZATION_MEMBERS);
+          const sLatest = getStored<Subscription | null>(STORAGE_KEYS.SUBSCRIPTION, null);
           const sListLatest = getStored<Subscription[]>(STORAGE_KEYS.SUBSCRIPTIONS, INITIAL_SUBSCRIPTIONS);
           const ctxLatest = getStored<WorkContext | null>(STORAGE_KEYS.ACTIVE_CONTEXT, null);
 
@@ -440,6 +842,10 @@ export function useCommerceStore() {
             } else {
               setCurrentContextState(ctxLatest);
             }
+            const resolvedSub = BillingService.resolveLatestActorSubscription(ctxLatest.actor_id, sLatest, sListLatest);
+            if (resolvedSub) setSubscriptionState(resolvedSub);
+            const latestStoresMap = getStored<Record<string, Store>>(STORAGE_KEYS.STORES, {});
+            setStoreState(resolveContextStore(ctxLatest, getStored(STORAGE_KEYS.STORE, INITIAL_STORE), latestStoresMap));
           }
           break;
         }
@@ -498,167 +904,239 @@ export function useCommerceStore() {
       email: initialStore?.email || initialUser?.primary_email,
     };
 
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let hasSellerOrdersBaseline = false;
+    let lastSellerNotifScopeKey = "";
+    const sellerOrderIdsBaseline = new Set<string>();
+
+    const pushRealtimeNotification = (
+      notif: Omit<AppNotification, "id" | "organization_id" | "is_read" | "created_at">,
+      alertOpts?: { speakText?: string }
+    ) => {
+      const newNotif: AppNotification = {
+        ...notif,
+        id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        organization_id: organization.id,
+        is_read: false,
+        created_at: new Date().toISOString(),
+      };
+      setNotificationsState((prev) => {
+        const updated = [newNotif, ...prev].slice(0, 50);
+        setStored(STORAGE_KEYS.NOTIFICATIONS, updated);
+        return updated;
+      });
+      triggerNotificationAlert(alertOpts);
+    };
+
     // Full-State Sync & Multi-Device Hydration (Desktop <-> Mobile)
-    const syncFullStateWithServer = async () => {
+    const syncFullStateWithServer = async (isPoll: boolean = false) => {
+      if (typeof window !== "undefined") {
+        const path = window.location.pathname;
+        if (
+          path.startsWith("/s/") ||
+          path.startsWith("/o/") ||
+          /^\/[^/]+\/o\/[^/]+/.test(path)
+        ) {
+          await authPromise;
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+          return;
+        }
+      }
+      if (sharedPollAuthStopped) {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        return;
+      }
+      const authData = await authPromise;
+      const isLoggedIn = Boolean(authData?.success && authData?.user);
+      if (!isLoggedIn) {
+        if (onPublicPath || !(await probeGuestLocalSessionOnce())) {
+          sharedPollAuthStopped = true;
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+          return;
+        }
+      }
+      if (isPoll) {
+        const latestRev = await fetchRevisionShared();
+        if (typeof latestRev === "number" && latestRev <= getTrustedServerRevision()) {
+          return;
+        }
+        sharedPullCached = null;
+        sharedRfqCached = null;
+      }
+      const serverData = await pullFullStateShared();
+      if (!serverData || !serverData.success) {
+        if (!isLoggedIn) {
+          sharedPollAuthStopped = true;
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+          return;
+        }
+      }
+      let appliedSellerFullState = false;
+      let sellerQuotations: Quotation[] = [];
       try {
-        const serverData = await SyncBridgeService.pullFullStateFromServer();
-        if (serverData && serverData.success) {
-          // 1. Hydrate Store with Timestamp & Field-aware resolution
-          const localStore = getStored<Store>(STORAGE_KEYS.STORE, initialStore);
-          const hasLocalData = Boolean(localStore && (localStore.store_name || localStore.slug));
-          const serverStore = serverData.store;
-
-          if (serverStore && serverStore.slug && serverStore.slug !== "auto") {
-            // Clean up any temporary blob: or huge data: URLs in localStore if they exist
-            if (localStore?.logo_url && (localStore.logo_url.startsWith("blob:") || localStore.logo_url.startsWith("data:"))) {
-              localStore.logo_url = serverStore.logo_url || "";
+        if (serverData && serverData.success && shouldApplyServerSnapshot(localStorage, serverData.revision)) {
+          appliedSellerFullState = true;
+          // Polling is read-only: server-scoped state replaces stale local caches, including empty arrays.
+          const activeCtx = getStored<WorkContext>(STORAGE_KEYS.ACTIVE_CONTEXT, currentContext) || currentContext;
+          const storesMap = getStored<Record<string, Store>>(STORAGE_KEYS.STORES, {});
+          const resolvedServerActorId = serverData.actor_id;
+          if (resolvedServerActorId && resolvedServerActorId !== "actor_empty") {
+            if (personalActor.id === "actor_empty") {
+              const latestPersonal = getStored<PersonalActor>(STORAGE_KEYS.PERSONAL_ACTOR, personalActor);
+              const nextP = { ...latestPersonal, id: resolvedServerActorId };
+              setPersonalActorState(nextP);
+              setStored(STORAGE_KEYS.PERSONAL_ACTOR, nextP);
             }
-            if (localStore?.cover_image_url && (localStore.cover_image_url.startsWith("blob:") || localStore.cover_image_url.startsWith("data:"))) {
-              localStore.cover_image_url = serverStore.cover_image_url || "";
-            }
-
-            const serverTime = serverStore.updated_at ? new Date(serverStore.updated_at).getTime() : 0;
-            const localTime = localStore?.updated_at ? new Date(localStore.updated_at).getTime() : 0;
-            const serverHasMedia = Boolean(serverStore.logo_url || serverStore.cover_image_url || serverStore.logo_asset_id || serverStore.cover_asset_id);
-            const localHasMedia = Boolean(localStore?.logo_url || localStore?.cover_image_url || localStore?.logo_asset_id || localStore?.cover_asset_id);
-
-            const shouldAdoptServer = !hasLocalData || serverTime > localTime || (serverHasMedia && !localHasMedia && serverTime >= localTime);
-
-            if (shouldAdoptServer) {
-              const mergedStore: Store = {
-                ...(localStore || initialStore),
-                ...serverStore,
-                customization: {
-                  ...(localStore?.customization || {}),
-                  ...(serverStore.customization || {}),
-                },
-              };
-              setStoreState(mergedStore);
-              setStored(STORAGE_KEYS.STORE, mergedStore);
-            } else if (localStore && hasLocalData) {
-              SyncBridgeService.syncStoreToServer(localStore, initialAccounts, initSellerProfile);
+            if (!activeCtx.actor_id || activeCtx.actor_id === "actor_empty") {
+              const nextCtx: WorkContext = { ...activeCtx, actor_id: resolvedServerActorId };
+              setCurrentContextState(nextCtx);
+              setStored(STORAGE_KEYS.ACTIVE_CONTEXT, nextCtx);
             }
           }
-
-          // 2. Hydrate Offers with Timestamp-based Conflict Resolution (Never overwrite newer local edits!)
-          if (Array.isArray(serverData.offers) && serverData.offers.length > 0) {
-            setOffersState((prevOffers) => {
-              const deletedList = getStored<string[]>(STORAGE_KEYS.DELETED_OFFERS, []) || [];
-              const serverOfferMap = new Map(
-                serverData.offers
-                  .filter((so) => !deletedList.includes(so.id) && !deletedList.includes(so.slug))
-                  .map((so) => [so.id, so])
+          if (serverData.store) {
+            const personalKey = serverData.actor_id || personalActor.id;
+            storesMap[personalKey] = serverData.store;
+            setStored(STORAGE_KEYS.STORES, storesMap);
+            if (activeCtx.context_type !== "ORGANIZATION" || doesStoreBelongToContext(serverData.store, activeCtx)) {
+              setStoreState((prev) => JSON.stringify(prev) === JSON.stringify(serverData.store) ? prev : serverData.store!);
+              setStored(STORAGE_KEYS.STORE, serverData.store);
+            } else {
+              const scopedStore = resolveContextStore(activeCtx, store, storesMap);
+              setStoreState((prev) => JSON.stringify(prev) === JSON.stringify(scopedStore) ? prev : scopedStore);
+              setStored(STORAGE_KEYS.STORE, scopedStore);
+            }
+          } else {
+            const ownerId = serverData.actor_id || personalActor.id;
+            const emptyStore = createEmptyContextStore(ownerId, "PERSONAL");
+            storesMap[ownerId] = emptyStore;
+            setStored(STORAGE_KEYS.STORES, storesMap);
+            if (activeCtx.context_type !== "ORGANIZATION") {
+              setStoreState((prev) =>
+                prev.id === emptyStore.id && !prev.slug && !prev.store_name ? prev : emptyStore
               );
-              const localOfferMap = new Map(
-                prevOffers
-                  .filter((po) => !deletedList.includes(po.id) && !deletedList.includes(po.slug))
-                  .map((po) => [po.id, po])
-              );
-              
-              const allIds = new Set([...Array.from(localOfferMap.keys()), ...Array.from(serverOfferMap.keys())]);
-              const merged: Offer[] = [];
-              let shouldPushLocalToServer = false;
+              setStored(STORAGE_KEYS.STORE, emptyStore);
+            }
+          }
+          const offers = Array.isArray(serverData.offers) ? serverData.offers : [];
+          const products = Array.isArray(serverData.products) ? serverData.products : [];
+          const orders = Array.isArray(serverData.orders) ? serverData.orders : [];
+          const ledger = Array.isArray(serverData.ledger) ? serverData.ledger : [];
+          const expenses = Array.isArray(serverData.expenses) ? serverData.expenses : [];
+          const paymentAccounts = Array.isArray(serverData.paymentAccounts) ? serverData.paymentAccounts : [];
+          const reviews = Array.isArray(serverData.reviews) ? serverData.reviews : [];
+          const inventory = Array.isArray(serverData.inventory) ? serverData.inventory : [];
+          const movements = Array.isArray(serverData.inventoryMovements) ? serverData.inventoryMovements : [];
+          sellerQuotations = Array.isArray(serverData.quotations) ? serverData.quotations : [];
+          setOffersState(offers); setStored(STORAGE_KEYS.OFFERS, offers);
+          setProductsState(products); setStored(STORAGE_KEYS.PRODUCTS, products);
 
-              allIds.forEach((id) => {
-                const local = localOfferMap.get(id);
-                const server = serverOfferMap.get(id);
-
-                if (local && !server) {
-                  merged.push(local);
-                  shouldPushLocalToServer = true;
-                } else if (!local && server) {
-                  merged.push(server);
-                } else if (local && server) {
-                  const localTime = new Date(local.updated_at || local.created_at || 0).getTime();
-                  const serverTime = new Date(server.updated_at || server.created_at || 0).getTime();
-
-                  if (localTime >= serverTime) {
-                    merged.push(local);
-                    if (localTime > serverTime) {
-                      shouldPushLocalToServer = true;
-                    }
-                  } else {
-                    merged.push(server);
-                  }
-                }
-              });
-
-              setStored(STORAGE_KEYS.OFFERS, merged);
-
-              if (shouldPushLocalToServer) {
-                SyncBridgeService.syncAllOffersToServer(merged);
+          // Only notify seller when a brand-new order arrives ("tinh!" + "Bạn có đơn hàng mới")
+          const sellerNotifScopeKey = `${serverData.actor_id || ""}:${serverData.store?.id || ""}`;
+          if (hasSellerOrdersBaseline && sellerNotifScopeKey === lastSellerNotifScopeKey) {
+            for (const o of orders) {
+              if (!sellerOrderIdsBaseline.has(o.id)) {
+                const formattedTotal = `${new Intl.NumberFormat("vi-VN").format(o.total_amount || 0)}₫`;
+                pushRealtimeNotification(
+                  {
+                    type: "NEW_ORDER",
+                    title: "Bạn có đơn hàng mới",
+                    message: `Đơn #${o.order_number} từ ${o.customer_name || "Khách hàng"} (${formattedTotal}).`,
+                    link: "/sell/orders",
+                  },
+                  { speakText: "Bạn có đơn hàng mới" }
+                );
+                sellerOrderIdsBaseline.add(o.id);
               }
-
-              return merged;
-            });
-          } else if (initialOffers && initialOffers.length > 0) {
-            SyncBridgeService.syncAllOffersToServer(initialOffers);
+            }
+          } else {
+            sellerOrderIdsBaseline.clear();
+            for (const o of orders) {
+              sellerOrderIdsBaseline.add(o.id);
+            }
+            lastSellerNotifScopeKey = sellerNotifScopeKey;
+            hasSellerOrdersBaseline = true;
           }
 
-          // 3. Hydrate Products
-          if (Array.isArray(serverData.products) && serverData.products.length > 0) {
-            setProductsState(serverData.products);
-            setStored(STORAGE_KEYS.PRODUCTS, serverData.products);
+          setOrdersState(orders); setStored(STORAGE_KEYS.ORDERS, orders);
+          setLedgerState(ledger); setStored(STORAGE_KEYS.LEDGER, ledger);
+          setExpensesState(expenses); setStored(STORAGE_KEYS.EXPENSES, expenses);
+          if (Array.isArray(serverData.templateLicenses)) {
+            setTemplateLicensesState(serverData.templateLicenses);
+            setStored(STORAGE_KEYS.TEMPLATE_LICENSES, serverData.templateLicenses);
           }
-
-          // 4. Hydrate Orders
-          if (Array.isArray(serverData.orders) && serverData.orders.length > 0) {
-            setOrdersState((prev) => {
-              const existingMap = new Map(prev.map((o) => [o.id, o]));
-              serverData.orders.forEach((so) => existingMap.set(so.id, so));
-              const merged = Array.from(existingMap.values());
-              setStored(STORAGE_KEYS.ORDERS, merged);
-              return merged;
-            });
-          }
-
-          // 5. Hydrate Payment Accounts
-          if (Array.isArray(serverData.paymentAccounts) && serverData.paymentAccounts.length > 0) {
-            setPaymentAccountsState(serverData.paymentAccounts);
-            setStored(STORAGE_KEYS.PAYMENT_ACCOUNTS, serverData.paymentAccounts);
-          }
-
-          // 6. Hydrate Reviews
-          if (Array.isArray(serverData.reviews) && serverData.reviews.length > 0) {
-            setReviewsState(serverData.reviews);
-            setStored(STORAGE_KEYS.REVIEWS, serverData.reviews);
-          }
-        } else {
-          // If server is not yet initialized but local client has data (e.g. desktop on fresh start)
-          if (initialStore && initialStore.slug && initialStore.slug !== "auto") {
-            SyncBridgeService.pushFullStateToServer({
-              store: initialStore,
-              offers: initialOffers,
-              products: initialProducts,
-              orders: initialOrders,
-              paymentAccounts: initialAccounts,
-              sellerProfile: initSellerProfile,
-            });
-          }
+          setPaymentAccountsState(paymentAccounts); setStored(STORAGE_KEYS.PAYMENT_ACCOUNTS, paymentAccounts);
+          setReviewsState(reviews); setStored(STORAGE_KEYS.REVIEWS, reviews);
+          setQuotationsState(sellerQuotations); setStored(STORAGE_KEYS.QUOTATIONS, sellerQuotations);
+          setInventoryState(inventory); setStored(STORAGE_KEYS.INVENTORY, inventory);
+          setMovementsState(movements); setStored(STORAGE_KEYS.MOVEMENTS, movements);
         }
       } catch (err) {
         console.warn("syncFullStateWithServer warning:", err);
       }
+
+      try {
+        const canFetchRfq = Boolean(initialUser || serverData?.success || (await probeGuestLocalSessionOnce()));
+        if (canFetchRfq) {
+          const rfqData = await pullRfqShared();
+          if (rfqData?.success && Array.isArray(rfqData.requests) && shouldApplyServerSnapshot(localStorage, rfqData.revision)) {
+            setRequestsState(rfqData.requests);
+            setStored(STORAGE_KEYS.REQUESTS, rfqData.requests);
+            const buyerQuotations: Quotation[] = Array.isArray(rfqData.quotations) ? rfqData.quotations : [];
+            const quotationMap = new Map<string, Quotation>();
+            for (const q of [...sellerQuotations, ...buyerQuotations]) {
+              if (q && q.id && !quotationMap.has(q.id)) quotationMap.set(q.id, q);
+            }
+            const mergedQuotations = Array.from(quotationMap.values());
+            setQuotationsState(mergedQuotations);
+            setStored(STORAGE_KEYS.QUOTATIONS, mergedQuotations);
+          }
+        }
+      } catch { /* RFQ hydration is best-effort; mutations still require server confirmation. */ }
     };
 
-    // Initial Full-State Pull
-    syncFullStateWithServer();
+    if (!(onPublicPath && !storedUser)) {
+      // Initial Full-State Pull
+      void syncFullStateWithServer(false);
 
-    // Continuous Realtime Multi-Device Polling every 3 seconds
-    const pollTimer = setInterval(() => {
-      syncFullStateWithServer();
-    }, 3000);
+      // Lightweight revision check every 8 seconds (only pulls full-state when revision changes)
+      pollTimer = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        void syncFullStateWithServer(true);
+      }, 8000);
+    }
 
     return () => {
       window.removeEventListener("commerce_storage_update", handleStorageUpdate);
       window.removeEventListener("storage", handleNativeStorage);
-      clearInterval(pollTimer);
+      if (pollTimer) clearInterval(pollTimer);
     };
   }, []);
 
   const switchContext = (actorId: string) => {
+    const latestSub = getStored<Subscription | null>(STORAGE_KEYS.SUBSCRIPTION, subscription);
+    const latestSubs = getStored<Subscription[]>(STORAGE_KEYS.SUBSCRIPTIONS, subscriptions) || subscriptions;
+    const storesMap = getStored<Record<string, Store>>(STORAGE_KEYS.STORES, {});
+    const currentStoredStore = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
+    if (doesStoreBelongToContext(currentStoredStore, currentContext)) {
+      storesMap[currentContext.actor_id] = currentStoredStore;
+    }
+
     if (actorId === personalActor.id) {
-      const personalSub = subscriptions.find((s) => s.actor_id === personalActor.id) || INITIAL_SUBSCRIPTION_PERSONAL;
+      const personalSub =
+        BillingService.resolveLatestActorSubscription(personalActor.id, latestSub, latestSubs) ||
+        INITIAL_SUBSCRIPTION_PERSONAL;
       const ctx: WorkContext = {
         actor_id: personalActor.id,
         context_type: "PERSONAL",
@@ -666,8 +1144,13 @@ export function useCommerceStore() {
         plan_code: personalSub.plan_code,
         is_active: true,
       };
+      const nextStore = resolveContextStore(ctx, currentStoredStore, storesMap);
       setCurrentContextState(ctx);
+      setStoreState(nextStore);
       setSubscriptionState(personalSub);
+      setStored(STORAGE_KEYS.STORES, storesMap);
+      setStored(STORAGE_KEYS.STORE, nextStore);
+      setStored(STORAGE_KEYS.SUBSCRIPTION, personalSub);
       setStored(STORAGE_KEYS.ACTIVE_CONTEXT, ctx);
       return;
     }
@@ -677,7 +1160,7 @@ export function useCommerceStore() {
     const member = organizationMembers.find(
       (m) => m.organization_id === org.id && m.user_id === (currentUser?.id || "usr_2k_admin")
     );
-    const orgSub = subscriptions.find((s) => s.actor_id === org.id) || {
+    const orgSub = BillingService.resolveLatestActorSubscription(org.id, latestSub, latestSubs) || {
       ...INITIAL_SUBSCRIPTION,
       actor_id: org.id,
       actor_name: org.name,
@@ -693,9 +1176,14 @@ export function useCommerceStore() {
       plan_code: orgSub.plan_code,
       is_active: true,
     };
+    const nextStore = resolveContextStore(ctx, currentStoredStore, storesMap);
     setCurrentContextState(ctx);
     setOrgState(org);
+    setStoreState(nextStore);
     setSubscriptionState(orgSub);
+    setStored(STORAGE_KEYS.STORES, storesMap);
+    setStored(STORAGE_KEYS.STORE, nextStore);
+    setStored(STORAGE_KEYS.SUBSCRIPTION, orgSub);
     setStored(STORAGE_KEYS.ACTIVE_CONTEXT, ctx);
   };
 
@@ -776,6 +1264,14 @@ export function useCommerceStore() {
     setStored(STORAGE_KEYS.SUBSCRIPTIONS, updatedSubs);
 
     // Automatically switch context to new org
+    const storesMap = getStored<Record<string, Store>>(STORAGE_KEYS.STORES, {});
+    const currentStoredStore = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
+    if (doesStoreBelongToContext(currentStoredStore, currentContext)) {
+      storesMap[currentContext.actor_id] = currentStoredStore;
+    }
+    const emptyOrgStore = createEmptyContextStore(orgId, "ORGANIZATION");
+    storesMap[orgId] = emptyOrgStore;
+
     const ctx: WorkContext = {
       actor_id: orgId,
       context_type: "ORGANIZATION",
@@ -788,7 +1284,10 @@ export function useCommerceStore() {
     };
     setCurrentContextState(ctx);
     setOrgState(newOrg);
+    setStoreState(emptyOrgStore);
     setSubscriptionState(newOrgSub);
+    setStored(STORAGE_KEYS.STORES, storesMap);
+    setStored(STORAGE_KEYS.STORE, emptyOrgStore);
     setStored(STORAGE_KEYS.ACTIVE_CONTEXT, ctx);
 
     return newOrg;
@@ -811,7 +1310,13 @@ export function useCommerceStore() {
   };
 
   const getWorkContexts = (): WorkContext[] => {
-    const personalSub = subscriptions.find((s) => s.actor_id === personalActor.id) || INITIAL_SUBSCRIPTION_PERSONAL;
+    const personalSub =
+      (subscription.actor_id === personalActor.id ? subscription : undefined) ||
+      subscriptions.find((s) => s.actor_id === personalActor.id) || {
+        ...INITIAL_SUBSCRIPTION_PERSONAL,
+        actor_id: personalActor.id,
+        plan_code: "FREE" as BillingPlanCode,
+      };
     const personalContext: WorkContext = {
       actor_id: personalActor.id,
       context_type: "PERSONAL",
@@ -879,56 +1384,59 @@ export function useCommerceStore() {
     };
   };
 
-  const updateStore = (newStore: Partial<Store>) => {
-    const current = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
-    const storeId = newStore.id || current.id || store.id || `store_${Date.now()}`;
+  const updateStore = async (newStore: Partial<Store>): Promise<Store> => {
+    const storesMap = getStored<Record<string, Store>>(STORAGE_KEYS.STORES, {});
+    const rawCurrent = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
+    const current = resolveContextStore(currentContext, rawCurrent, storesMap);
+    const effectiveActorId =
+      currentContext.actor_id && currentContext.actor_id !== "actor_empty"
+        ? currentContext.actor_id
+        : currentUser?.id || "";
+    const candidateId = newStore.id || current.id || (effectiveActorId ? `store_${effectiveActorId}` : "");
+    const storeId = candidateId === "store_actor_empty" ? (effectiveActorId ? `store_${effectiveActorId}` : "") : candidateId;
     const updated: Store = {
       ...current,
       ...newStore,
       id: storeId,
-      owner_actor_id: newStore.owner_actor_id || current.owner_actor_id || currentContext.actor_id,
+      owner_actor_id:
+        newStore.owner_actor_id && newStore.owner_actor_id !== "actor_empty"
+          ? newStore.owner_actor_id
+          : current.owner_actor_id && current.owner_actor_id !== "actor_empty"
+            ? current.owner_actor_id
+            : effectiveActorId || currentContext.actor_id,
       owner_actor_type: newStore.owner_actor_type || current.owner_actor_type || currentContext.context_type,
       organization_id: currentContext.context_type === "ORGANIZATION" ? currentContext.actor_id : newStore.organization_id || current.organization_id,
       updated_at: new Date().toISOString(),
     };
 
-    // Ensure logo and cover references are strictly preserved if omitted in partial updates
-    if (newStore.logo_url === undefined && current.logo_url) {
-      updated.logo_url = current.logo_url;
-    }
-    if (newStore.logo_asset_id === undefined && current.logo_asset_id) {
-      updated.logo_asset_id = current.logo_asset_id;
-    }
-    if (newStore.cover_image_url === undefined && current.cover_image_url) {
-      updated.cover_image_url = current.cover_image_url;
-    }
-    if (newStore.cover_asset_id === undefined && current.cover_asset_id) {
-      updated.cover_asset_id = current.cover_asset_id;
+    const ff = newStore.advanced_fulfillment_settings || newStore.fulfillment_settings;
+    if (ff && !newStore.shipping_settings) {
+      updated.shipping_settings = {
+        ...(current.shipping_settings || { shipping_enabled: true }),
+        shipping_enabled: ff.enabled_methods?.includes("DELIVERY") ?? ff.enable_fixed_fee !== false,
+        default_fixed_fee: ff.fixed_fee ?? current.shipping_settings?.default_fixed_fee,
+        free_shipping_threshold: ff.free_shipping_threshold ?? current.shipping_settings?.free_shipping_threshold,
+        enable_store_pickup: ff.enabled_methods?.includes("STORE_PICKUP") ?? current.shipping_settings?.enable_store_pickup,
+        enable_quote_later: ff.enabled_methods?.includes("SHIPPING_QUOTE_LATER") ?? current.shipping_settings?.enable_quote_later,
+      };
     }
 
-    // Defensive safeguard: never persist temporary blob: URLs into persistent store
-    if (updated.logo_url?.startsWith("blob:")) {
-      updated.logo_url = current.logo_url || "";
-    }
-    if (updated.cover_image_url?.startsWith("blob:")) {
-      updated.cover_image_url = current.cover_image_url || "";
-    }
+    if (newStore.logo_url === undefined && current.logo_url) updated.logo_url = current.logo_url;
+    if (newStore.logo_asset_id === undefined && current.logo_asset_id) updated.logo_asset_id = current.logo_asset_id;
+    if (newStore.cover_image_url === undefined && current.cover_image_url) updated.cover_image_url = current.cover_image_url;
+    if (newStore.cover_asset_id === undefined && current.cover_asset_id) updated.cover_asset_id = current.cover_asset_id;
+    if (updated.logo_url?.startsWith("blob:")) updated.logo_url = current.logo_url || "";
+    if (updated.cover_image_url?.startsWith("blob:")) updated.cover_image_url = current.cover_image_url || "";
 
-    setStoreState(updated);
-    setStored(STORAGE_KEYS.STORE, updated);
-    SyncBridgeService.syncStoreToServer(updated, paymentAccounts, getActiveSellerProfile());
-    SyncBridgeService.pushFullStateToServer({
-      store: updated,
-      offers,
-      products,
-      orders,
-      paymentAccounts,
-      sellerProfile: getActiveSellerProfile(),
-    });
+    const savedStore = await SyncBridgeService.saveStoreToServer(updated, undefined, getActiveSellerProfile());
+    storesMap[currentContext.actor_id] = savedStore;
+    setStoreState(savedStore);
+    setStored(STORAGE_KEYS.STORES, storesMap);
+    setStored(STORAGE_KEYS.STORE, savedStore);
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key: STORAGE_KEYS.STORE } }));
     }
-    return updated;
+    return savedStore;
   };
 
   // Helper to record verification proof
@@ -967,20 +1475,24 @@ export function useCommerceStore() {
   const addNotification = (notif: Omit<AppNotification, "id" | "organization_id" | "is_read" | "created_at">) => {
     const newNotif: AppNotification = {
       ...notif,
-      id: `notif-${Date.now()}`,
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       organization_id: organization.id,
       is_read: false,
       created_at: new Date().toISOString(),
     };
-    const updated = [newNotif, ...notifications];
-    setNotificationsState(updated);
-    setStored(STORAGE_KEYS.NOTIFICATIONS, updated);
+    setNotificationsState((prev) => {
+      const updated = [newNotif, ...prev].slice(0, 50);
+      setStored(STORAGE_KEYS.NOTIFICATIONS, updated);
+      return updated;
+    });
   };
 
   const markNotificationRead = (id: string) => {
-    const updated = notifications.map((n) => (n.id === id ? { ...n, is_read: true } : n));
-    setNotificationsState(updated);
-    setStored(STORAGE_KEYS.NOTIFICATIONS, updated);
+    setNotificationsState((prev) => {
+      const updated = prev.map((n) => (n.id === id ? { ...n, is_read: true } : n));
+      setStored(STORAGE_KEYS.NOTIFICATIONS, updated);
+      return updated;
+    });
   };
 
   const upsertPartyFromOrder = (order: Order) => {
@@ -1036,53 +1548,13 @@ export function useCommerceStore() {
   }
 
   // OFFER ACTIONS
-  const createOffer = (newOffer: Omit<Offer, "id" | "created_at" | "updated_at">) => {
-    const offerId = `offer-${Date.now()}`;
-    const offer: Offer = {
-      ...newOffer,
-      id: offerId,
-      store_slug: newOffer.store_slug || store.slug || "auto",
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-    const updated = [offer, ...offers];
+  const createOffer = async (newOffer: Omit<Offer, "id" | "created_at" | "updated_at">) => {
+    const payload = { ...newOffer, store_slug: newOffer.store_slug || store.slug || "auto" };
+    const operation = await submitSellerCommand<Offer>("offer-upsert", newOffer.store_id || store.id, "/api/sync/offers", { offer: payload });
+    const offer = operation.value;
+    const updated = [offer, ...offers.filter((row) => row.id !== offer.id)];
     setOffersState(updated);
     setStored(STORAGE_KEYS.OFFERS, updated);
-
-    if (offer.offer_type === "PRODUCT" && offer.inventory_tracking) {
-      const defaultWhId = warehouses[0]?.id || INITIAL_WAREHOUSES[0]?.id || "wh-main-01";
-      const newInvItem: InventoryItem = {
-        id: `inv-${Date.now()}`,
-        organization_id: offer.organization_id,
-        offer_id: offer.id,
-        offer_name: offer.name,
-        warehouse_id: defaultWhId,
-        on_hand: 20,
-        reserved: 0,
-        available: 20,
-        minimum_stock: 5,
-        updated_at: new Date().toISOString(),
-      };
-      const updatedInv = [newInvItem, ...inventory];
-      setInventoryState(updatedInv);
-      setStored(STORAGE_KEYS.INVENTORY, updatedInv);
-
-      const newMov: InventoryMovement = {
-        id: `mov-${Date.now()}`,
-        organization_id: offer.organization_id,
-        inventory_item_id: newInvItem.id,
-        offer_name: offer.name,
-        movement_type: "OPENING",
-        quantity: 20,
-        before_qty: 0,
-        after_qty: 20,
-        note: "Khởi tạo tồn kho ban đầu",
-        created_at: new Date().toISOString(),
-      };
-      const updatedMov = [newMov, ...movements];
-      setMovementsState(updatedMov);
-      setStored(STORAGE_KEYS.MOVEMENTS, updatedMov);
-    }
 
     addNotification({
       type: "OFFER_CREATED",
@@ -1091,39 +1563,18 @@ export function useCommerceStore() {
       link: `/sell/offers`,
     });
 
-    SyncBridgeService.syncOfferToServer(offer);
-    SyncBridgeService.syncAllOffersToServer(updated);
-    SyncBridgeService.pushFullStateToServer({
-      store,
-      offers: updated,
-      products,
-      orders,
-      paymentAccounts,
-      sellerProfile: getActiveSellerProfile(),
-    });
     return offer;
   };
 
-  const updateOffer = (id: string, updates: Partial<Offer>) => {
-    const updated = offers.map((o) =>
-      o.id === id ? { ...o, ...updates, updated_at: new Date().toISOString() } : o
-    );
+  const updateOffer = async (id: string, updates: Partial<Offer>) => {
+    const existing = offers.find((offer) => offer.id === id);
+    if (!existing) throw new Error("OFFER_NOT_FOUND");
+    const operation = await submitSellerCommand<Offer>("offer-upsert", id, "/api/sync/offers", { offer: { ...existing, ...updates, id } });
+    const saved = operation.value;
+    const updated = offers.map((offer) => offer.id === id ? saved : offer);
     setOffersState(updated);
     setStored(STORAGE_KEYS.OFFERS, updated);
-
-    const target = updated.find((o) => o.id === id);
-    if (target) {
-      SyncBridgeService.syncOfferToServer(target);
-      SyncBridgeService.syncAllOffersToServer(updated);
-      SyncBridgeService.pushFullStateToServer({
-        store,
-        offers: updated,
-        products,
-        orders,
-        paymentAccounts,
-        sellerProfile: getActiveSellerProfile(),
-      });
-    }
+    return saved;
   };
 
   const deleteOffer = (id: string) => {
@@ -1156,96 +1607,41 @@ export function useCommerceStore() {
   };
 
   // PRODUCT LIBRARY ACTIONS
-  const addProduct = (newProd: Omit<Product, "id" | "created_at" | "updated_at">) => {
-    const prodId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    const product: Product = {
-      ...newProd,
-      id: prodId,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-    const updated = [product, ...products];
+  const addProduct = async (newProd: Omit<Product, "id" | "created_at" | "updated_at">) => {
+    const variants = (newProd.variants || []).map((variant) => ({ name: variant.name, price: variant.price, compare_at_price: variant.compare_at_price, cost_price: variant.cost_price, sku: variant.sku, attributes: variant.attributes }));
+    const operation = await submitSellerCommand<Product>("product-upsert", newProd.store_id || store.id, "/api/inventory/products", { ...newProd, store_id: newProd.store_id || store.id, variants });
+    const product = operation.value;
+    const updated = [product, ...products.filter((row) => row.id !== product.id)];
     setProductsState(updated);
     setStored(STORAGE_KEYS.PRODUCTS, updated);
     return product;
   };
 
-  const updateProduct = (id: string, updates: Partial<Product>) => {
-    const updated = products.map((p) =>
-      p.id === id ? { ...p, ...updates, updated_at: new Date().toISOString() } : p
-    );
+  const updateProduct = async (id: string, updates: Partial<Product>) => {
+    const existing = products.find((product) => product.id === id);
+    if (!existing) throw new Error("PRODUCT_NOT_FOUND");
+    const variants = updates.variants?.map((variant) => ({ product_variant_id: variant.id, name: variant.name, price: variant.price, compare_at_price: variant.compare_at_price, cost_price: variant.cost_price, sku: variant.sku, attributes: variant.attributes }));
+    const operation = await submitSellerCommand<Product>("product-upsert", id, "/api/inventory/products", { ...existing, ...updates, product_id: id, store_id: existing.store_id || store.id, variants });
+    const saved = operation.value;
+    const currentProducts = getStored<Product[]>(STORAGE_KEYS.PRODUCTS, products) || products;
+    const updated = currentProducts.map((product) => product.id === id ? saved : product);
     setProductsState(updated);
     setStored(STORAGE_KEYS.PRODUCTS, updated);
+    return saved;
   };
 
   const deleteProduct = (id: string) => {
     const updated = products.filter((p) => p.id !== id);
     setProductsState(updated);
     setStored(STORAGE_KEYS.PRODUCTS, updated);
-  };
-
-  const syncProductsFromOfferItems = (items: import("@/types").OfferItem[], organizationId: string) => {
-    let currentProducts = [...products];
-    let hasChanges = false;
-
-    items.forEach((item) => {
-      if (!item.name || !item.name.trim()) return;
-      const normalizedName = item.name.trim().toLowerCase();
-      const existingIdx = currentProducts.findIndex(
-        (p) => p.name.trim().toLowerCase() === normalizedName
-      );
-
-      if (existingIdx >= 0) {
-        const existing = currentProducts[existingIdx];
-        currentProducts[existingIdx] = {
-          ...existing,
-          price: item.price || existing.price,
-          compare_at_price: item.compare_at_price || existing.compare_at_price,
-          unit: item.unit || existing.unit,
-          description: item.description || existing.description,
-          image_url: item.image_url || existing.image_url,
-          gallery: item.gallery && item.gallery.length > 0 ? item.gallery : existing.gallery,
-          attachments: item.attachments && item.attachments.length > 0 ? item.attachments : existing.attachments,
-          variants: item.variants && item.variants.length > 0 ? item.variants : existing.variants,
-          updated_at: new Date().toISOString(),
-        };
-        hasChanges = true;
-      } else {
-        const newProd: Product = {
-          id: `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-          organization_id: organizationId || organization.id,
-          store_id: store.id,
-          name: item.name.trim(),
-          price: item.price || 0,
-          compare_at_price: item.compare_at_price,
-          cost_price: (item.price || 0) * 0.5,
-          unit: item.unit || "cái",
-          category: item.category || "Chung",
-          description: item.description || "",
-          image_url: item.image_url?.trim() || undefined,
-          gallery: item.gallery || [],
-          attachments: item.attachments || [],
-          variants: item.variants || [],
-          is_available: true,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-        currentProducts = [newProd, ...currentProducts];
-        hasChanges = true;
-      }
-    });
-
-    if (hasChanges) {
-      setProductsState(currentProducts);
-      setStored(STORAGE_KEYS.PRODUCTS, currentProducts);
-    }
+    void SyncBridgeService.deleteProductFromServer(id);
   };
 
   // PRODUCT AVAILABILITY & VISIBILITY ACTIONS
-  const updateProductStatus = (productId: string, newStatus: import("@/types").ProductStatus) => {
-    const updatedProducts = products.map((p) =>
-      p.id === productId ? { ...p, product_status: newStatus, updated_at: new Date().toISOString() } : p
-    );
+  const updateProductStatus = async (productId: string, newStatus: import("@/types").ProductStatus) => {
+    const saved = await updateProduct(productId, { product_status: newStatus });
+    const currentProducts = getStored<Product[]>(STORAGE_KEYS.PRODUCTS, products) || products;
+    const updatedProducts = currentProducts.map((p) => (p.id === productId ? saved : p));
     setProductsState(updatedProducts);
     setStored(STORAGE_KEYS.PRODUCTS, updatedProducts);
 
@@ -1278,275 +1674,242 @@ export function useCommerceStore() {
     setStored(STORAGE_KEYS.OFFERS, updatedOffers);
   };
 
-  const restockProduct = (productId: string, addQuantity: number) => {
+  const restockProduct = async (productId: string, addQuantity: number, productVariantId?: string) => {
     if (addQuantity <= 0) return;
-
-    let targetProductName = "";
-    const updatedProducts = products.map((p) => {
-      if (p.id === productId) {
-        targetProductName = p.name;
-        const newQty = (p.available_quantity || 0) + addQuantity;
-        const threshold = p.low_stock_threshold || 5;
-        const newAvail: import("@/types").AvailabilityStatus = newQty > threshold ? "IN_STOCK" : (newQty > 0 ? "LOW_STOCK" : "OUT_OF_STOCK");
-        return {
-          ...p,
-          available_quantity: newQty,
-          availability_status: newAvail,
-          is_available: true,
-          updated_at: new Date().toISOString(),
-        };
-      }
-      return p;
+    const targetProduct = products.find((product) => product.id === productId);
+    if (!targetProduct) throw new Error("PRODUCT_NOT_FOUND");
+    const operation = await submitSellerCommand<any>("restock", `${productId}:${productVariantId || "DEFAULT"}`, "/api/inventory/restock", { product_id: productId, product_variant_id: productVariantId, quantity: addQuantity });
+    const result = operation.value;
+    const updatedProducts = (getStored<Product[]>(STORAGE_KEYS.PRODUCTS, products) || products).map((product) => {
+      if (product.id !== productId) return product;
+      const variants = product.variants?.map((variant) => variant.id === productVariantId ? { ...variant, on_hand_quantity: result.on_hand_quantity, reserved_quantity: result.reserved_quantity, available_quantity: result.available_quantity } : variant);
+      const available = Number(result.product_available_quantity ?? result.available_quantity);
+      const threshold = product.low_stock_threshold || 5;
+      const availability: import("@/types").AvailabilityStatus = available > threshold ? "IN_STOCK" : available > 0 ? "LOW_STOCK" : "OUT_OF_STOCK";
+      return { ...product, variants, on_hand_quantity: result.product_on_hand_quantity ?? result.on_hand_quantity, reserved_quantity: result.product_reserved_quantity ?? result.reserved_quantity, available_quantity: available, availability_status: availability, is_available: available > 0, updated_at: new Date().toISOString() };
     });
     setProductsState(updatedProducts);
     setStored(STORAGE_KEYS.PRODUCTS, updatedProducts);
-
-    // Also update Offer
-    const updatedOffers = offers.map((o) => {
-      if (o.id === productId) {
-        const newQty = (o.available_quantity || 0) + addQuantity;
-        const threshold = o.low_stock_threshold || 5;
-        const newAvail: import("@/types").AvailabilityStatus = newQty > threshold ? "IN_STOCK" : (newQty > 0 ? "LOW_STOCK" : "OUT_OF_STOCK");
-        return {
-          ...o,
-          available_quantity: newQty,
-          availability_status: newAvail,
-          updated_at: new Date().toISOString(),
-        };
-      }
-      return o;
-    });
+    const updatedOffers = offers.map((offer) => offer.product_id === productId ? { ...offer, available_quantity: result.product_available_quantity ?? result.available_quantity, availability_status: ((result.product_available_quantity ?? result.available_quantity) > 0 ? "IN_STOCK" : "OUT_OF_STOCK") as import("@/types").AvailabilityStatus, updated_at: new Date().toISOString() } : offer);
     setOffersState(updatedOffers);
     setStored(STORAGE_KEYS.OFFERS, updatedOffers);
+    addNotification({ type: "SYSTEM_SECURITY", title: "Nhập kho thành công", message: `Đã ghi nhận nhập thêm ${addQuantity} vào sản phẩm "${targetProduct.name}" trên máy chủ.`, link: "/inventory" });
+  };
 
-    addNotification({
-      type: "SYSTEM_SECURITY",
-      title: "Nhập kho thành công",
-      message: `Đã nhập thêm ${addQuantity} vào sản phẩm "${targetProductName || productId}". Sản phẩm đã tự động hiển thị lại trên bảng giá.`,
-      link: "/inventory",
+  const updateStoreVisibilitySettings = async (
+    newSettings: Partial<import("@/types").StoreProductVisibilitySettings>
+  ): Promise<Store> => {
+    const current = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
+    return await updateStore({
+      product_visibility_settings: {
+        ...(current.product_visibility_settings || { show_out_of_stock_products: true }),
+        ...newSettings,
+      },
     });
   };
 
-  const updateStoreVisibilitySettings = (newSettings: Partial<import("@/types").StoreProductVisibilitySettings>) => {
-    const updatedStore: Store = {
-      ...store,
-      product_visibility_settings: {
-        ...(store.product_visibility_settings || { show_out_of_stock_products: true }),
-        ...newSettings,
-      },
-      updated_at: new Date().toISOString(),
-    };
-    setStoreState(updatedStore);
-    setStored(STORAGE_KEYS.STORE, updatedStore);
-  };
-
-  const updateStorePublicSettings = (
+  const updateStorePublicSettings = async (
     publicSettings: import("@/types").StorePublicSettings,
     policySettings?: import("@/types").StorePolicySettings
-  ) => {
-    const updatedStore: Store = {
-      ...store,
+  ): Promise<Store> => {
+    return await updateStore({
       public_settings: publicSettings,
       ...(policySettings ? { policy_settings: policySettings } : {}),
-      updated_at: new Date().toISOString(),
-    };
-    setStoreState(updatedStore);
-    setStored(STORAGE_KEYS.STORE, updatedStore);
-    return updatedStore;
+    });
   };
 
   // PAYMENT ACCOUNT & STORE SETTINGS ACTIONS
-  const addPaymentAccount = (newAcc: Omit<ActorPaymentAccount, "id" | "created_at" | "updated_at">) => {
-    const accId = `acc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    const isFirst = paymentAccounts.length === 0 || newAcc.is_default;
-    const current = isFirst ? paymentAccounts.map((a) => ({ ...a, is_default: false })) : [...paymentAccounts];
-    const account: ActorPaymentAccount = {
-      ...newAcc,
-      id: accId,
-      is_default: isFirst,
-      verification_status: "VERIFIED",
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-    const updated = [account, ...current];
-    setPaymentAccountsState(updated);
-    setStored(STORAGE_KEYS.PAYMENT_ACCOUNTS, updated);
-
-    if (isFirst) {
-      const updatedStore: Store = {
-        ...store,
+  const applyDefaultAccountToStore = (baseStore: Store, defaultAcc: ActorPaymentAccount | undefined): Store => {
+    const baseAdv = baseStore.advanced_payment_settings || PaymentSettingsService.getStorePaymentSettings(baseStore);
+    if (defaultAcc) {
+      return {
+        ...baseStore,
         payment_settings: {
-          ...store.payment_settings,
-          bank_bin: account.bank_bin,
-          bank_name: account.bank_short_name || account.bank_name,
-          bank_account_no: account.account_number,
-          bank_account_name: account.account_name,
+          ...baseStore.payment_settings,
+          bank_bin: defaultAcc.bank_bin,
+          bank_name: defaultAcc.bank_short_name || defaultAcc.bank_name,
+          bank_account_no: defaultAcc.account_number,
+          bank_account_name: defaultAcc.account_name,
           enable_bank_transfer: true,
-          enable_cod: store.payment_settings?.enable_cod ?? true,
+          enable_cod: baseStore.payment_settings?.enable_cod ?? true,
         },
         advanced_payment_settings: {
-          ...(store.advanced_payment_settings || PaymentSettingsService.getStorePaymentSettings(store)),
-          default_payment_account_id: account.id,
+          ...baseAdv,
+          default_payment_account_id: defaultAcc.id,
         },
         updated_at: new Date().toISOString(),
       };
-      setStoreState(updatedStore);
-      setStored(STORAGE_KEYS.STORE, updatedStore);
-      SyncBridgeService.syncStoreToServer(updatedStore, updated, getActiveSellerProfile());
-    } else {
-      SyncBridgeService.syncStoreToServer(store, updated, getActiveSellerProfile());
     }
+    const nextPaymentSettings = { ...(baseStore.payment_settings || {}) };
+    delete nextPaymentSettings.bank_bin;
+    delete nextPaymentSettings.bank_name;
+    delete nextPaymentSettings.bank_account_no;
+    delete nextPaymentSettings.bank_account_name;
+    return {
+      ...baseStore,
+      payment_settings: nextPaymentSettings as Store["payment_settings"],
+      advanced_payment_settings: {
+        ...baseAdv,
+        default_payment_account_id: undefined,
+      },
+      updated_at: new Date().toISOString(),
+    };
+  };
+
+  const persistPaymentAccountsChange = async (nextAccounts: ActorPaymentAccount[], nextStore: Store): Promise<Store> => {
+    let targetStore = nextStore;
+    let targetAccounts = nextAccounts;
+    if (!targetStore.id || targetStore.id === "store_actor_empty" || !targetStore.slug) {
+      const fresh = await SyncBridgeService.pullFullStateFromServer().catch(() => null);
+      if (fresh?.success && !fresh.store) {
+        throw new Error(
+          "Bạn chưa tạo cửa hàng. Vui lòng nhập Tên cửa hàng & Đường dẫn ở Tab 1 (Thông Tin Cửa Hàng) và lưu trước khi thêm tài khoản nhận tiền."
+        );
+      }
+      if (fresh?.success && fresh.store) {
+        const resolvedActorId =
+          fresh.store.owner_actor_id || fresh.store.organization_id || fresh.actor_id || "";
+        targetAccounts = targetAccounts.map((acc) => ({
+          ...acc,
+          actor_id: acc.actor_id || resolvedActorId,
+        }));
+        const defAcc = targetAccounts.find((a) => a.is_default) || targetAccounts[0];
+        targetStore = applyDefaultAccountToStore(fresh.store, defAcc);
+      }
+    }
+
+    const savedStore = await SyncBridgeService.saveStoreToServer(
+      targetStore,
+      targetAccounts,
+      getActiveSellerProfile(),
+      { replacePaymentAccounts: true }
+    );
+    sharedPullCached = null;
+    setPaymentAccountsState(targetAccounts);
+    setStored(STORAGE_KEYS.PAYMENT_ACCOUNTS, targetAccounts);
+    setStoreState(savedStore);
+    setStored(STORAGE_KEYS.STORE, savedStore);
+    return savedStore;
+  };
+
+  const addPaymentAccount = async (
+    newAcc: Omit<ActorPaymentAccount, "id" | "created_at" | "updated_at">
+  ): Promise<ActorPaymentAccount> => {
+    let latestAccounts = getStored<ActorPaymentAccount[]>(STORAGE_KEYS.PAYMENT_ACCOUNTS, paymentAccounts) || paymentAccounts;
+    let latestStore = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
+    if (!latestStore.id || latestStore.id === "store_actor_empty" || !latestStore.slug) {
+      const fresh = await SyncBridgeService.pullFullStateFromServer().catch(() => null);
+      if (fresh?.success && !fresh.store) {
+        throw new Error(
+          "Bạn chưa tạo cửa hàng. Vui lòng nhập Tên cửa hàng & Đường dẫn ở Tab 1 (Thông Tin Cửa Hàng) và lưu trước khi thêm tài khoản nhận tiền."
+        );
+      }
+      if (fresh?.success && fresh.store) {
+        latestStore = fresh.store;
+        if (Array.isArray(fresh.paymentAccounts) && latestAccounts.length === 0) {
+          latestAccounts = fresh.paymentAccounts;
+        }
+      }
+    }
+    const resolvedActorId =
+      newAcc.actor_id ||
+      latestStore.owner_actor_id ||
+      latestStore.organization_id ||
+      (currentContext.actor_id && currentContext.actor_id !== "actor_empty" ? currentContext.actor_id : "");
+    const accId = `acc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const isDefault = latestAccounts.length === 0 || Boolean(newAcc.is_default);
+    const current = isDefault ? latestAccounts.map((a) => ({ ...a, is_default: false })) : [...latestAccounts];
+    const now = new Date().toISOString();
+    const account: ActorPaymentAccount = {
+      ...newAcc,
+      actor_id: resolvedActorId,
+      id: accId,
+      is_default: isDefault,
+      verification_status: "UNVERIFIED",
+      created_at: now,
+      updated_at: now,
+    };
+    const updated = [account, ...current];
+    const nextStore = isDefault
+      ? applyDefaultAccountToStore(latestStore, account)
+      : { ...latestStore, updated_at: now };
+    await persistPaymentAccountsChange(updated, nextStore);
     return account;
   };
 
-  const updatePaymentAccount = (id: string, updates: Partial<ActorPaymentAccount>) => {
-    const updated = paymentAccounts.map((a) =>
-      a.id === id ? { ...a, ...updates, updated_at: new Date().toISOString() } : a
-    );
-    setPaymentAccountsState(updated);
-    setStored(STORAGE_KEYS.PAYMENT_ACCOUNTS, updated);
-
-    const updatedAccount = updated.find((a) => a.id === id);
-    if (updatedAccount && (updatedAccount.is_default || updated.length === 1)) {
-      const updatedStore: Store = {
-        ...store,
-        payment_settings: {
-          ...store.payment_settings,
-          bank_bin: updatedAccount.bank_bin,
-          bank_name: updatedAccount.bank_short_name || updatedAccount.bank_name,
-          bank_account_no: updatedAccount.account_number,
-          bank_account_name: updatedAccount.account_name,
-          enable_bank_transfer: true,
-          enable_cod: store.payment_settings?.enable_cod ?? true,
-        },
-        advanced_payment_settings: {
-          ...(store.advanced_payment_settings || PaymentSettingsService.getStorePaymentSettings(store)),
-          default_payment_account_id: updatedAccount.id,
-        },
-        updated_at: new Date().toISOString(),
-      };
-      setStoreState(updatedStore);
-      setStored(STORAGE_KEYS.STORE, updatedStore);
-      SyncBridgeService.syncStoreToServer(updatedStore, updated, getActiveSellerProfile());
-    } else {
-      SyncBridgeService.syncStoreToServer(store, updated, getActiveSellerProfile());
-    }
+  const resolveLatestAccountsAndStore = () => {
+    const storedAccounts = getStored<ActorPaymentAccount[]>(STORAGE_KEYS.PAYMENT_ACCOUNTS, paymentAccounts);
+    const latestAccounts =
+      Array.isArray(storedAccounts) && storedAccounts.length > 0 ? storedAccounts : paymentAccounts;
+    const storedStore = getStored<Store>(STORAGE_KEYS.STORE, store);
+    const latestStore =
+      storedStore && storedStore.id && storedStore.id !== "store_actor_empty"
+        ? storedStore
+        : store;
+    return { latestAccounts, latestStore };
   };
 
-  const deletePaymentAccount = (id: string) => {
-    const updated = paymentAccounts.filter((a) => a.id !== id);
+  const updatePaymentAccount = async (id: string, updates: Partial<ActorPaymentAccount>): Promise<void> => {
+    const { latestAccounts: rawAccounts, latestStore } = resolveLatestAccountsAndStore();
+    const latestAccounts = rawAccounts.some((a) => a.id === id) ? rawAccounts : paymentAccounts;
+    const now = new Date().toISOString();
+    const settingDefault = updates.is_default === true;
+    const updated = latestAccounts.map((a) => {
+      if (a.id === id) {
+        return { ...a, ...updates, is_default: settingDefault ? true : (updates.is_default ?? a.is_default), updated_at: now };
+      }
+      return settingDefault ? { ...a, is_default: false, updated_at: now } : a;
+    });
+    const updatedAccount = updated.find((a) => a.id === id);
+    const nextStore =
+      updatedAccount && (updatedAccount.is_default || updated.length === 1)
+        ? applyDefaultAccountToStore(latestStore, updatedAccount)
+        : { ...latestStore, updated_at: now };
+    await persistPaymentAccountsChange(updated, nextStore);
+  };
+
+  const deletePaymentAccount = async (id: string): Promise<void> => {
+    const { latestAccounts: rawAccounts, latestStore } = resolveLatestAccountsAndStore();
+    const latestAccounts = rawAccounts.some((a) => a.id === id) ? rawAccounts : paymentAccounts;
+    const updated = latestAccounts.filter((a) => a.id !== id).map((a) => ({ ...a }));
     if (updated.length > 0 && !updated.some((a) => a.is_default)) {
       updated[0].is_default = true;
     }
-    setPaymentAccountsState(updated);
-    setStored(STORAGE_KEYS.PAYMENT_ACCOUNTS, updated);
-
     const newDefault = updated.find((a) => a.is_default);
-    if (newDefault) {
-      const updatedStore: Store = {
-        ...store,
-        payment_settings: {
-          ...store.payment_settings,
-          bank_bin: newDefault.bank_bin,
-          bank_name: newDefault.bank_short_name || newDefault.bank_name,
-          bank_account_no: newDefault.account_number,
-          bank_account_name: newDefault.account_name,
-        },
-        advanced_payment_settings: {
-          ...(store.advanced_payment_settings || PaymentSettingsService.getStorePaymentSettings(store)),
-          default_payment_account_id: newDefault.id,
-        },
-        updated_at: new Date().toISOString(),
-      };
-      setStoreState(updatedStore);
-      setStored(STORAGE_KEYS.STORE, updatedStore);
-      SyncBridgeService.syncStoreToServer(updatedStore, updated, getActiveSellerProfile());
-    } else {
-      SyncBridgeService.syncStoreToServer(store, updated, getActiveSellerProfile());
-    }
+    const nextStore = applyDefaultAccountToStore(latestStore, newDefault);
+    await persistPaymentAccountsChange(updated, nextStore);
   };
 
-  const setDefaultPaymentAccount = (id: string) => {
-    const updated = paymentAccounts.map((a) => ({
+  const setDefaultPaymentAccount = async (id: string): Promise<void> => {
+    const { latestAccounts: rawAccounts, latestStore } = resolveLatestAccountsAndStore();
+    const latestAccounts = rawAccounts.some((a) => a.id === id) ? rawAccounts : paymentAccounts;
+    const now = new Date().toISOString();
+    const updated = latestAccounts.map((a) => ({
       ...a,
       is_default: a.id === id,
-      updated_at: new Date().toISOString(),
+      updated_at: now,
     }));
-    setPaymentAccountsState(updated);
-    setStored(STORAGE_KEYS.PAYMENT_ACCOUNTS, updated);
-
     const selected = updated.find((a) => a.id === id);
-    if (selected) {
-      const updatedStore: Store = {
-        ...store,
-        payment_settings: {
-          ...store.payment_settings,
-          bank_bin: selected.bank_bin,
-          bank_name: selected.bank_short_name || selected.bank_name,
-          bank_account_no: selected.account_number,
-          bank_account_name: selected.account_name,
-          enable_bank_transfer: true,
-          enable_cod: store.payment_settings?.enable_cod ?? true,
-        },
-        advanced_payment_settings: {
-          ...(store.advanced_payment_settings || PaymentSettingsService.getStorePaymentSettings(store)),
-          default_payment_account_id: id,
-        },
-        updated_at: new Date().toISOString(),
-      };
-      setStoreState(updatedStore);
-      setStored(STORAGE_KEYS.STORE, updatedStore);
-      SyncBridgeService.syncStoreToServer(updatedStore, updated, getActiveSellerProfile());
-    } else {
-      SyncBridgeService.syncStoreToServer(store, updated, getActiveSellerProfile());
-    }
+    const nextStore = applyDefaultAccountToStore(latestStore, selected);
+    await persistPaymentAccountsChange(updated, nextStore);
   };
 
-  const updateStorePaymentSettings = (settings: StorePaymentSettings) => {
-    const current = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
-    const updatedStore: Store = {
-      ...current,
-      advanced_payment_settings: settings,
-      updated_at: new Date().toISOString(),
-    };
-    setStoreState(updatedStore);
-    setStored(STORAGE_KEYS.STORE, updatedStore);
-    SyncBridgeService.syncStoreToServer(updatedStore, paymentAccounts, getActiveSellerProfile());
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key: STORAGE_KEYS.STORE } }));
-    }
-    return updatedStore;
+  const updateStorePaymentSettings = async (settings: StorePaymentSettings): Promise<Store> => {
+    return await updateStore({ advanced_payment_settings: settings });
   };
 
-  const updateStoreFulfillmentSettings = (settings: StoreFulfillmentSettings) => {
-    const current = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
-    const updatedStore: Store = {
-      ...current,
+  const updateStoreFulfillmentSettings = async (settings: StoreFulfillmentSettings): Promise<Store> => {
+    return await updateStore({
       advanced_fulfillment_settings: settings,
       fulfillment_settings: settings,
-      updated_at: new Date().toISOString(),
-    };
-    setStoreState(updatedStore);
-    setStored(STORAGE_KEYS.STORE, updatedStore);
-    SyncBridgeService.syncStoreToServer(updatedStore, paymentAccounts, getActiveSellerProfile());
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key: STORAGE_KEYS.STORE } }));
-    }
-    return updatedStore;
+    });
   };
 
   // REQUEST & RFQ ACTIONS
-  const createRequest = (newReq: Omit<RequestRFQ, "id" | "request_number" | "created_at" | "updated_at">) => {
-    const reqId = `req-${Date.now()}`;
-    const reqNum = generateRequestNumber();
-    const req: RequestRFQ = {
-      ...newReq,
-      id: reqId,
-      request_number: reqNum,
-      quotations_count: 0,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
+  const createRequest = async (newReq: Omit<RequestRFQ, "id" | "request_number" | "created_at" | "updated_at">) => {
+    const operation = await submitGuestCommand<RequestRFQ>("rfq-request-create", "buyer", "/api/rfq/requests", { request: newReq });
+    const req = operation.value;
+    const reqId = req.id;
     const updated = [req, ...requests];
     setRequestsState(updated);
     setStored(STORAGE_KEYS.REQUESTS, updated);
@@ -1576,7 +1939,7 @@ export function useCommerceStore() {
       entityId: reqId,
       eventType: "REQUEST_PUBLISHED",
       payload: {
-        request_number: reqNum,
+        request_number: req.request_number,
         title: req.title,
         budget: req.target_budget,
         deadline: req.quotation_deadline,
@@ -1608,93 +1971,18 @@ export function useCommerceStore() {
   };
 
   // QUOTATION ACTIONS
-  const submitQuotation = (newQuote: Omit<Quotation, "id" | "quotation_number" | "created_at" | "updated_at" | "submitted_at" | "version">) => {
-    const quoteId = `quote-${Date.now()}`;
-    const quoteNum = generateQuotationNumber();
-    const version = 1;
-
-    const quote: Quotation = {
-      ...newQuote,
-      id: quoteId,
-      quotation_number: quoteNum,
-      version,
-      submitted_at: new Date().toISOString(),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    const updatedQuotes = [quote, ...quotations];
+  const submitQuotation = async (newQuote: Omit<Quotation, "id" | "quotation_number" | "created_at" | "updated_at" | "submitted_at" | "version">) => {
+    const operation = await submitSellerCommand<Quotation>("rfq-quotation-submit", newQuote.store_id || store.id, "/api/rfq/quotations", { quotation: newQuote });
+    const quote = operation.value;
+    const updatedQuotes = [quote, ...quotations.filter((row) => row.id !== quote.id)];
     setQuotationsState(updatedQuotes);
     setStored(STORAGE_KEYS.QUOTATIONS, updatedQuotes);
-
-    // Save quotation version snapshot
-    const canonicalHash = quickSyncHash(
-      canonicalizeVerificationPayload({
-        quotation_number: quoteNum,
-        total: quote.total,
-        lead_time: quote.lead_time,
-        payment_terms: quote.payment_terms,
-      })
-    );
-
-    const quoteVer: QuotationVersion = {
-      id: `qv-${Date.now()}`,
-      quotation_id: quoteId,
-      version_number: version,
-      payload_snapshot: {
-        total: quote.total,
-        subtotal: quote.subtotal,
-        lead_time: quote.lead_time,
-        payment_terms: quote.payment_terms,
-        warranty: quote.warranty,
-      },
-      document_hashes: [],
-      canonical_hash: canonicalHash,
-      created_at: new Date().toISOString(),
-      submitted_at: new Date().toISOString(),
-    };
-    const updatedVers = [quoteVer, ...quotationVersions];
-    setQuoteVersionsState(updatedVers);
-    setStored(STORAGE_KEYS.QUOTATION_VERSIONS, updatedVers);
-
-    // Verification record for Quotation Submitted
-    recordVerificationEvent({
-      entityType: "quotation",
-      entityId: quoteId,
-      entityVersion: version,
-      eventType: "QUOTATION_SUBMITTED",
-      payload: {
-        quotation_number: quoteNum,
-        request_id: quote.request_id,
-        total_amount: quote.total,
-        version: version,
-      },
-    });
-
-    // Update request
-    const updatedReqs = requests.map((r) =>
-      r.id === quote.request_id
-        ? {
-            ...r,
-            status: r.status === "OPEN" ? ("QUOTING" as const) : r.status,
-            quotations_count: (r.quotations_count || 0) + 1,
-            updated_at: new Date().toISOString(),
-          }
-        : r
-    );
-    setRequestsState(updatedReqs);
-    setStored(STORAGE_KEYS.REQUESTS, updatedReqs);
-
-    addNotification({
-      type: "NEW_QUOTATION",
-      title: `Nhận Báo giá mới cho ${quote.request_title || "Yêu cầu"}`,
-      message: `${quote.guest_company_name || quote.guest_seller_name || "Nhà cung cấp"} vừa gửi báo giá ${new Intl.NumberFormat("vi-VN").format(quote.total)}đ.`,
-      link: `/buy/requests`,
-    });
-
+    const updatedRequests = requests.map((request) => request.id === quote.request_id ? { ...request, status: "QUOTING" as const, quotations_count: (request.quotations_count || 0) + 1, updated_at: new Date().toISOString() } : request);
+    setRequestsState(updatedRequests);
+    setStored(STORAGE_KEYS.REQUESTS, updatedRequests);
+    addNotification({ type: "NEW_QUOTATION", title: `Nhận Báo giá mới cho ${quote.request_title || "Yêu cầu"}`, message: `${quote.guest_company_name || quote.guest_seller_name || "Nhà cung cấp"} vừa gửi báo giá ${new Intl.NumberFormat("vi-VN").format(quote.total)}đ.`, link: "/buy/requests" });
     return quote;
   };
-
   const markQuotationViewed = (quoteId: string) => {
     const updated = quotations.map((q) =>
       q.id === quoteId && q.status === "SUBMITTED"
@@ -1705,141 +1993,41 @@ export function useCommerceStore() {
     setStored(STORAGE_KEYS.QUOTATIONS, updated);
   };
 
-  const acceptQuotation = (quoteId: string) => {
-    const targetQuote = quotations.find((q) => q.id === quoteId);
-    if (!targetQuote) return;
-
-    // 1. Update quotation statuses
-    const updatedQuotes = quotations.map((q) => {
-      if (q.id === quoteId) return { ...q, status: "ACCEPTED" as const };
-      if (q.request_id === targetQuote.request_id) return { ...q, status: "REJECTED" as const };
-      return q;
-    });
+  const acceptQuotation = async (quoteId: string) => {
+    const targetQuote = quotations.find((quote) => quote.id === quoteId);
+    if (!targetQuote) throw new Error("QUOTATION_NOT_FOUND");
+    let order: Order;
+    let recovered = false;
+    try {
+      const operation = await submitGuestCommand<Order>("rfq-accept", quoteId, "/api/rfq/quotations/accept", { quotation_id: quoteId });
+      order = operation.value;
+      recovered = operation.replayed;
+    } catch (error) {
+      if (!(error instanceof PreviousOperationRecoveredError)) throw error;
+      const savedOrder = (error.result as { order?: Order } | undefined)?.order;
+      if (!savedOrder?.order_number) throw error;
+      order = savedOrder;
+      recovered = true;
+    }
+    if (recovered) {
+      const response = await fetch(`/api/orders/lookup?order_number=${encodeURIComponent(order.order_number)}`, { credentials: "same-origin", cache: "no-store" });
+      const current = await response.json().catch(() => null);
+      if (!response.ok || current?.order?.id !== order.id) throw new Error(current?.code || "RECOVERED_RFQ_ORDER_LOOKUP_FAILED");
+      order = current.order as Order;
+    }
+    const now = new Date().toISOString();
+    const updatedQuotes = quotations.map((quote) => quote.id === quoteId ? { ...quote, status: "ACCEPTED" as const, updated_at: now } : quote.request_id === targetQuote.request_id ? { ...quote, status: "REJECTED" as const, updated_at: now } : quote);
     setQuotationsState(updatedQuotes);
     setStored(STORAGE_KEYS.QUOTATIONS, updatedQuotes);
-
-    // 2. Update request status to SELECTED
-    const targetReq = requests.find((r) => r.id === targetQuote.request_id);
-    const updatedReqs = requests.map((r) =>
-      r.id === targetQuote.request_id ? { ...r, status: "SELECTED" as const } : r
-    );
-    setRequestsState(updatedReqs);
-    setStored(STORAGE_KEYS.REQUESTS, updatedReqs);
-
-    // 3. Auto create Order
-    const orderNumber = generateOrderNumber();
-    const orderId = `order-q-${Date.now()}`;
-    const txCode = `TX${new Date().getFullYear().toString().slice(-2)}${(new Date().getMonth() + 1).toString().padStart(2, "0")}${new Date().getDate().toString().padStart(2, "0")}-${Math.floor(100000 + Math.random() * 900000)}`;
-
-    const orderItems: OrderItem[] = (targetQuote.items || []).map((item, idx) => ({
-      id: `oi-q-${Date.now()}-${idx}`,
-      order_id: orderId,
-      offer_type: "SERVICE",
-      item_name: item.item_name,
-      unit_price: item.unit_price,
-      cost_price: item.unit_price * 0.7,
-      quantity: item.quantity,
-      total_price: item.total_price,
-    }));
-
-    const newOrder: Order = {
-      id: orderId,
-      organization_id: targetQuote.seller_organization_id || organization.id,
-      store_id: store.id,
-      order_number: orderNumber,
-      source_type: "SOURCE_QUOTATION",
-      source_id: targetQuote.id,
-      customer_name: targetQuote.guest_company_name || targetQuote.guest_seller_name || "Khách Hàng Báo Giá",
-      customer_phone: targetQuote.guest_phone || "0988.000.000",
-      customer_email: targetQuote.guest_email,
-      has_physical_items: false,
-      order_status: "CONFIRMED",
-      subtotal: targetQuote.subtotal,
-      discount_amount: targetQuote.discount,
-      shipping_fee: targetQuote.shipping_fee,
-      total_amount: targetQuote.total,
-      items: orderItems,
-      payment: {
-        id: `pay-q-${Date.now()}`,
-        organization_id: targetQuote.seller_organization_id || organization.id,
-        order_id: orderId,
-        payment_method: "BANK_TRANSFER",
-        payment_status: "UNPAID",
-        amount: targetQuote.total,
-        currency: "VND",
-        provider: "VIETQR",
-        qr_code_url: generateVietQRUrl(targetQuote.total, orderNumber),
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      },
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    const updatedOrders = [newOrder, ...orders];
+    const updatedRequests = requests.map((request) => request.id === targetQuote.request_id ? { ...request, status: "SELECTED" as const, updated_at: now } : request);
+    setRequestsState(updatedRequests);
+    setStored(STORAGE_KEYS.REQUESTS, updatedRequests);
+    const updatedOrders = [order, ...orders.filter((existing) => existing.id !== order.id)];
     setOrdersState(updatedOrders);
     setStored(STORAGE_KEYS.ORDERS, updatedOrders);
-
-    // 4. Create Transaction Passport Entity
-    const newTx: Transaction = {
-      id: `tx-${Date.now()}`,
-      organization_id: organization.id,
-      transaction_code: txCode,
-      order_id: orderId,
-      order_number: orderNumber,
-      request_id: targetQuote.request_id,
-      request_number: targetReq?.request_number || "RQ260829-00125",
-      quotation_id: targetQuote.id,
-      quotation_number: targetQuote.quotation_number,
-      quotation_version: targetQuote.version || 3,
-      buyer_name: targetReq?.buyer_name || "Bên Mua Hàng",
-      seller_name: targetQuote.guest_company_name || targetQuote.guest_seller_name || organization.name,
-      total_amount: targetQuote.total,
-      status: "ACTIVE",
-      verification_completeness_score: 60, // Request + Quote + Acceptance = 60%
-      is_fully_verified: false,
-      created_at: new Date().toISOString(),
-    };
-    const updatedTxs = [newTx, ...transactions];
-    setTransactionsState(updatedTxs);
-    setStored(STORAGE_KEYS.TRANSACTIONS, updatedTxs);
-
-    // 5. Verification Records
-    recordVerificationEvent({
-      transactionId: newTx.id,
-      entityType: "quotation",
-      entityId: targetQuote.id,
-      entityVersion: targetQuote.version || 3,
-      eventType: "QUOTATION_ACCEPTED",
-      payload: {
-        quotation_number: targetQuote.quotation_number,
-        accepted_version: targetQuote.version || 3,
-        total_amount: targetQuote.total,
-      },
-    });
-
-    recordVerificationEvent({
-      transactionId: newTx.id,
-      entityType: "order",
-      entityId: orderId,
-      eventType: "ORDER_CREATED",
-      payload: {
-        order_number: orderNumber,
-        total_amount: targetQuote.total,
-        source: "SOURCE_QUOTATION",
-      },
-    });
-
-    addNotification({
-      type: "QUOTATION_ACCEPTED",
-      title: `Báo giá ${targetQuote.quotation_number} đã được chấp nhận!`,
-      message: `Tạo Đơn hàng ${orderNumber} & Khởi tạo Transaction Passport ${txCode}.`,
-      link: `/sell/orders`,
-    });
-
-    return newOrder;
+    addNotification({ type: "QUOTATION_ACCEPTED", title: `Báo giá ${targetQuote.quotation_number} đã được chấp nhận`, message: recovered ? `Đã khôi phục yêu cầu trước và đọc lại đơn ${order.order_number}; không gửi thao tác mới.` : `Đơn ${order.order_number} được tạo ở trạng thái Mới; người bán cần xác nhận xử lý riêng.`, link: "/sell/orders" });
+    return { order, recovered };
   };
-
   const claimGuestQuotations = (claimToken: string) => {
     const updated = quotations.map((q) =>
       q.guest_claim_token === claimToken
@@ -1856,301 +2044,16 @@ export function useCommerceStore() {
   };
 
   // ORDER & CHECKOUT
-  const createOrder = (orderData: {
-    customer_name: string;
-    customer_phone: string;
-    customer_email?: string;
-    shipping_address?: { full_address: string; latitude?: number; longitude?: number; map_url?: string; province?: string; district?: string };
-    items: Array<{
-      offer: Offer;
-      variant?: OfferVariant;
-      quantity: number;
-    }>;
-    payment_method: string;
-    customer_notes?: string;
-    shipping_method_id?: string;
-    fulfillment_method_type?: FulfillmentMethodType;
-  }) => {
-    const orderNumber = generateOrderNumber();
-    const orderId = `order-${Date.now()}`;
-    const txCode = `TX${new Date().getFullYear().toString().slice(-2)}${(new Date().getMonth() + 1).toString().padStart(2, "0")}${new Date().getDate().toString().padStart(2, "0")}-${Math.floor(100000 + Math.random() * 900000)}`;
+  const createOrder = () => { throw new Error("SERVER_ORDER_CREATION_REQUIRED"); };
 
-    let subtotal = 0;
-    const orderItems: OrderItem[] = orderData.items.map((it, idx) => {
-      const unitPrice = it.variant ? it.variant.price : it.offer.price;
-      const costPrice = it.variant?.cost_price || it.offer.cost_price || 0;
-      const lineTotal = unitPrice * it.quantity;
-      subtotal += lineTotal;
-
-      return {
-        id: `oi-${Date.now()}-${idx}`,
-        order_id: orderId,
-        offer_id: it.offer.id,
-        variant_id: it.variant?.id,
-        offer_type: it.offer.offer_type,
-        item_name: it.offer.name,
-        variant_name: it.variant?.name,
-        unit_price: unitPrice,
-        cost_price: costPrice,
-        quantity: it.quantity,
-        total_price: lineTotal,
-      };
-    });
-
-    const primaryOffer = orderData.items[0]?.offer;
-    const customBankSettings = primaryOffer?.payment_settings;
-
-    // Server-side Shipping Calculation with Offer Fulfillment Override
-    const calcInput = {
-      store,
-      items: orderData.items.map((i) => ({
-        id: i.offer.id,
-        name: i.offer.name,
-        price: i.variant ? i.variant.price : i.offer.price,
-        quantity: i.quantity,
-        offer_type: i.offer.offer_type,
-      })),
-      subtotal,
-      delivery_address: orderData.shipping_address,
-      selected_method_id: (orderData as any).shipping_method_id,
-      shipping_methods: shippingMethods,
-      shipping_zones: shippingZones,
-      offer_fulfillment_override: primaryOffer?.fulfillment_override,
-    };
-
-    let shippingFee = 0;
-    let isQuoteLater = false;
-    let shippingSnapshot: import("@/types").OrderShippingSnapshot;
-
-    if (orderData.fulfillment_method_type === "STORE_PICKUP") {
-      shippingFee = 0;
-      isQuoteLater = false;
-      shippingSnapshot = {
-        method_name: "Nhận tại Cửa hàng / Showroom",
-        method_type: "PICKUP",
-        fulfillment_type: "PICKUP",
-        shipping_fee: 0,
-        shipping_fee_original: 0,
-        shipping_discount: 0,
-        shipping_status: "NOT_REQUIRED",
-        quote_notes: primaryOffer?.fulfillment_override?.pickup_instructions_override || store.fulfillment_settings?.pickup_config?.instructions || "Khách tự đến lấy hàng tại cửa hàng",
-      };
-    } else {
-      const shippingResult = ShippingCalculationService.calculate(calcInput);
-      isQuoteLater = shippingResult.selected_option?.is_quote_later === true || orderData.fulfillment_method_type === "SHIPPING_QUOTE_LATER";
-      shippingFee = isQuoteLater ? 0 : shippingResult.final_shipping_fee;
-      shippingSnapshot = ShippingCalculationService.createSnapshot(
-        shippingResult.selected_option,
-        shippingResult.requires_shipping
-      );
-    }
-    const totalAmount = subtotal + shippingFee;
-
-    // Resolve Payment Method Type
-    const chosenMethod = (orderData.payment_method === "BANK_TRANSFER" ? "VIETQR" : orderData.payment_method) as PaymentMethodType;
-    const effectivePayment = PaymentSettingsService.getEffectivePaymentMethods(store, primaryOffer, paymentAccounts);
-    const activeAccount = effectivePayment.active_account;
-
-    // Generate Immutable Payment Snapshot
-    const paymentSnapshot = PaymentSettingsService.createOrderPaymentSnapshot(
-      chosenMethod,
-      totalAmount,
-      activeAccount,
-      primaryOffer?.payment_override
-    );
-
-    // Generate Immutable Fulfillment Snapshot
-    const chosenFulfillmentMethod: FulfillmentMethodType = orderData.fulfillment_method_type || (isQuoteLater ? "SHIPPING_QUOTE_LATER" : "DELIVERY");
-    const fulfillmentSnapshot = FulfillmentService.createOrderFulfillmentSnapshot(
-      chosenFulfillmentMethod,
-      store,
-      primaryOffer,
-      totalAmount,
-      orderData.shipping_address?.province
-    );
-
-    const newPayment: Payment = {
-      id: `pay-${Date.now()}`,
-      organization_id: organization.id,
-      order_id: orderId,
-      payment_method: orderData.payment_method as any,
-      payment_status: isQuoteLater ? "PENDING" : (chosenMethod === "COD" || chosenMethod === "PAY_LATER" ? "COD_PENDING" : "UNPAID"),
-      amount: totalAmount,
-      currency: "VND",
-      provider: "VIETQR",
-      qr_code_url: (!isQuoteLater && paymentSnapshot?.bank_account_snapshot) ? generateVietQRUrl(totalAmount, orderNumber, {
-        bank_bin: paymentSnapshot.bank_account_snapshot.bank_bin,
-        bank_account_no: paymentSnapshot.bank_account_snapshot.account_number,
-        bank_account_name: paymentSnapshot.bank_account_snapshot.account_name,
-      }) : (!isQuoteLater ? generateVietQRUrl(totalAmount, orderNumber, customBankSettings) : undefined),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    // Resolve Guest Identity for Buyer
-    const guestIdentity = GuestIdentityService.resolveOrCreateGuestIdentity({
-      customerPhone: orderData.customer_phone,
-      customerName: orderData.customer_name,
-      customerEmail: orderData.customer_email,
-      existingGuests: guestIdentities,
-    });
-    const updatedGuests = [...guestIdentities.filter((g) => g.id !== guestIdentity.id), guestIdentity];
-    setGuestIdentitiesState(updatedGuests);
-    setStored(STORAGE_KEYS.GUEST_IDENTITIES, updatedGuests);
-
-    const newOrder: Order = {
-      id: orderId,
-      organization_id: organization.id,
-      store_id: store.id,
-      order_number: orderNumber,
-      source_type: "SOURCE_OFFER",
-      customer_name: orderData.customer_name,
-      customer_phone: orderData.customer_phone,
-      customer_email: orderData.customer_email,
-      buyer_participant_type: "GUEST",
-      buyer_guest_identity_id: guestIdentity.id,
-      shipping_address: orderData.shipping_address,
-      has_physical_items: orderData.items.some((i) => i.offer.offer_type === "PRODUCT"),
-      order_status: "NEW",
-      subtotal,
-      discount_amount: 0,
-      shipping_fee: shippingFee,
-      total_amount: totalAmount,
-      shipping_status: isQuoteLater ? "QUOTING" : shippingSnapshot.shipping_status,
-      shipping_snapshot: shippingSnapshot,
-      payment_snapshot: paymentSnapshot,
-      fulfillment_snapshot: fulfillmentSnapshot,
-      customer_notes: orderData.customer_notes,
-      items: orderItems,
-      payment: newPayment,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    const updatedOrders = [newOrder, ...orders];
-    setOrdersState(updatedOrders);
-    setStored(STORAGE_KEYS.ORDERS, updatedOrders);
-
-    // Sync order to server database for cross-device / multi-user access
-    SyncBridgeService.submitOrderToServer(newOrder);
-
-    // Issue Review Invitation with secure unguessable token
-    const { invitation: reviewInv } = GuestIdentityService.issueReviewInvitation({
-      transaction: { id: `tx-${Date.now()}`, order_id: orderId, order_number: orderNumber },
-      guestIdentity,
-      customerName: orderData.customer_name,
-      customerPhone: orderData.customer_phone,
-      reviewDirection: "BUYER_TO_SELLER",
-    });
-    const updatedInvs = [reviewInv, ...reviewInvitations];
-    setReviewInvitationsState(updatedInvs);
-    setStored(STORAGE_KEYS.REVIEW_INVITATIONS, updatedInvs);
-
-    // Reserve stock
-    orderData.items.forEach((it) => {
-      if (it.offer.inventory_tracking) {
-        reserveStock(it.offer.id, it.variant?.id, it.quantity);
-      }
-    });
-
-    // Create Transaction Passport
-    const isOrgSeller = currentContext.context_type === "ORGANIZATION" || Boolean(organization.name && organization.name !== "Chưa có tổ chức");
-    const sellerDisplayName = isOrgSeller
-      ? organization.name
-      : (store.store_name || currentUser?.full_name || personalActor.display_name || "Nhà bán hàng");
-
-    const newTx: Transaction = {
-      id: `tx-${Date.now()}`,
-      organization_id: organization.id || "org_default",
-      transaction_code: txCode,
-      order_id: orderId,
-      order_number: orderNumber,
-      quotation_version: 1,
-      buyer_participant_type: "GUEST",
-      buyer_guest_identity_id: guestIdentity.id,
-      buyer_name: orderData.customer_name || "Khách Hàng",
-      seller_name: sellerDisplayName,
-      total_amount: totalAmount,
-      status: "ACTIVE",
-      verification_completeness_score: 60,
-      is_fully_verified: false,
-      created_at: new Date().toISOString(),
-    };
-    const updatedTxs = [newTx, ...transactions];
-    setTransactionsState(updatedTxs);
-    setStored(STORAGE_KEYS.TRANSACTIONS, updatedTxs);
-
-    // Record verification event
-    recordVerificationEvent({
-      transactionId: newTx.id,
-      entityType: "order",
-      entityId: orderId,
-      eventType: "ORDER_CREATED",
-      payload: {
-        order_number: orderNumber,
-        customer_name: orderData.customer_name,
-        total_amount: totalAmount,
-        payment_method: orderData.payment_method,
-      },
-    });
-
-    // Deduct stock for inventory-tracked items
-    let hasStockChanges = false;
-    const nextProducts = products.map((p) => {
-      const orderItem = orderData.items.find((it) => it.offer.id === p.id);
-      if (orderItem && p.inventory_tracking) {
-        hasStockChanges = true;
-        const currentQty = p.available_quantity || 0;
-        const newQty = Math.max(0, currentQty - orderItem.quantity);
-        const threshold = p.low_stock_threshold || 5;
-        const newAvail: import("@/types").AvailabilityStatus = newQty > threshold ? "IN_STOCK" : (newQty > 0 ? "LOW_STOCK" : "OUT_OF_STOCK");
-        return {
-          ...p,
-          available_quantity: newQty,
-          availability_status: newAvail,
-          is_available: newQty > 0,
-          updated_at: new Date().toISOString(),
-        };
-      }
-      return p;
-    });
-
-    if (hasStockChanges) {
-      setProductsState(nextProducts);
-      setStored(STORAGE_KEYS.PRODUCTS, nextProducts);
-    }
-
-    upsertPartyFromOrder(newOrder);
-
-    addNotification({
-      type: "NEW_ORDER",
-      title: `Đơn hàng mới: ${orderNumber}`,
-      message: `Khách hàng ${orderData.customer_name} vừa đặt đơn ${new Intl.NumberFormat("vi-VN").format(totalAmount)}đ.`,
-      link: `/sell/orders`,
-    });
-
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key: STORAGE_KEYS.ORDERS } }));
-      window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key: STORAGE_KEYS.NOTIFICATIONS } }));
-    }
-
-    return newOrder;
-  };
-
-  // ==========================================
-  // SHIPPING ACTIONS & QUOTE LATER MANAGEMENT
-  // ==========================================
-  const updateShippingSettings = (newSettings: Partial<NonNullable<Store["shipping_settings"]>>) => {
-    const updatedStore: Store = {
-      ...store,
+  const updateShippingSettings = async (newSettings: Partial<NonNullable<Store["shipping_settings"]>>): Promise<Store> => {
+    const current = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
+    return await updateStore({
       shipping_settings: {
-        ...(store.shipping_settings || { shipping_enabled: true }),
+        ...(current.shipping_settings || { shipping_enabled: true }),
         ...newSettings,
       },
-      updated_at: new Date().toISOString(),
-    };
-    setStoreState(updatedStore);
-    setStored(STORAGE_KEYS.STORE, updatedStore);
+    });
   };
 
   const addShippingMethod = (methodData: Omit<ShippingMethod, "id" | "created_at" | "updated_at">) => {
@@ -2207,267 +2110,97 @@ export function useCommerceStore() {
     setStored(STORAGE_KEYS.SHIPPING_ZONES, updated);
   };
 
-  const updateOrderShippingQuote = (orderId: string, quoteFee: number, quoteNotes?: string) => {
-    const targetOrder = orders.find((o) => o.id === orderId);
-    if (!targetOrder) return;
-
-    const newTotal = targetOrder.subtotal - targetOrder.discount_amount + quoteFee + (targetOrder.tax_amount || 0);
-
-    const primaryOfferId = targetOrder.items?.[0]?.offer_id;
-    const targetOffer = offers.find((o) => o.id === primaryOfferId);
-    const customBankSettings = targetOffer?.payment_settings;
-
-    const updatedOrders = orders.map((o) => {
-      if (o.id === orderId) {
-        const updatedSnapshot: OrderShippingSnapshot = {
-          ...(o.shipping_snapshot || {
-            method_name: "Báo phí sau (Xe tải / B2B)",
-            method_type: "QUOTE_LATER",
-            fulfillment_type: "SHIPPING",
-            shipping_fee_original: quoteFee,
-            shipping_discount: 0,
-          }),
-          shipping_fee: quoteFee,
-          shipping_fee_original: quoteFee,
-          shipping_status: "QUOTED",
-          quote_notes: quoteNotes || o.shipping_snapshot?.quote_notes,
-          quoted_at: new Date().toISOString(),
-          quoted_by: "Người bán 2K",
-        };
-
-        const updatedPayment: Payment = {
-          ...(o.payment || {
-            id: `pay-${Date.now()}`,
-            organization_id: o.organization_id,
-            order_id: o.id,
-            payment_method: "BANK_TRANSFER",
-            currency: "VND",
-            provider: "VIETQR",
-            created_at: new Date().toISOString(),
-          }),
-          payment_status: o.payment?.payment_method === "COD" ? "COD_PENDING" : "UNPAID",
-          amount: newTotal,
-          qr_code_url: generateVietQRUrl(newTotal, o.order_number, customBankSettings),
-          updated_at: new Date().toISOString(),
-        };
-
-        return {
-          ...o,
-          shipping_fee: quoteFee,
-          total_amount: newTotal,
-          shipping_status: "QUOTED" as const,
-          shipping_snapshot: updatedSnapshot,
-          payment: updatedPayment,
-          updated_at: new Date().toISOString(),
-        };
-      }
-      return o;
-    });
-
-    setOrdersState(updatedOrders);
-    setStored(STORAGE_KEYS.ORDERS, updatedOrders);
-
-    addNotification({
-      type: "SHIPPING_QUOTED",
-      title: `Đã cập nhật phí vận chuyển đơn ${targetOrder.order_number}`,
-      message: `Phí ship ${quoteFee.toLocaleString("vi-VN")}đ. Tổng thanh toán mới: ${newTotal.toLocaleString("vi-VN")}đ.`,
-      link: `/sell/orders`,
-    });
-  };
-
-  // PAYMENT CONFIRMATION & VERIFICATION
-  const confirmPayment = (orderId: string, providerTxId?: string) => {
-    const targetOrder = orders.find((o) => o.id === orderId);
-    if (!targetOrder) return;
-
-    const txRef = providerTxId || `MB-TX-${Math.floor(100000 + Math.random() * 900000)}`;
-
-    const updatedOrders = orders.map((o) => {
-      if (o.id === orderId) {
-        return {
-          ...o,
-          order_status: "CONFIRMED" as const,
-          payment: o.payment
-            ? {
-                ...o.payment,
-                payment_status: "PAID" as const,
-                paid_at: new Date().toISOString(),
-                provider_reference: txRef,
-                updated_at: new Date().toISOString(),
-              }
-            : undefined,
-          updated_at: new Date().toISOString(),
-        };
-      }
-      return o;
-    });
-    setOrdersState(updatedOrders);
-    setStored(STORAGE_KEYS.ORDERS, updatedOrders);
-
-    // Ledger entry
-    const newLedgerEntry: LedgerEntry = {
-      id: `led-${Date.now()}`,
-      organization_id: organization.id,
-      entry_type: "PAYMENT_RECEIVED",
-      direction: "CREDIT",
-      amount: targetOrder.total_amount,
-      reference_type: "ORDER",
-      reference_id: targetOrder.id,
-      description: `Thu tiền đơn hàng ${targetOrder.order_number} (${targetOrder.payment?.payment_method || "VIETQR"})`,
-      created_at: new Date().toISOString(),
-    };
-    const updatedLedger = [newLedgerEntry, ...ledger];
-    setLedgerState(updatedLedger);
-    setStored(STORAGE_KEYS.LEDGER, updatedLedger);
-
-    // Update Transaction verification score
-    const targetTx = transactions.find((t) => t.order_id === orderId);
-    if (targetTx) {
-      const updatedTxs = transactions.map((t) =>
-        t.id === targetTx.id
-          ? {
-              ...t,
-              verification_completeness_score: Math.min(100, t.verification_completeness_score + 30),
-            }
-          : t
-      );
-      setTransactionsState(updatedTxs);
-      setStored(STORAGE_KEYS.TRANSACTIONS, updatedTxs);
-    }
-
-    // Verification record for Payment Confirmed
-    recordVerificationEvent({
-      transactionId: targetTx?.id,
-      entityType: "payment",
-      entityId: targetOrder.payment?.id || `pay-${orderId}`,
-      eventType: "PAYMENT_CONFIRMED",
-      payload: {
-        order_number: targetOrder.order_number,
-        amount_paid: targetOrder.total_amount,
-        provider_reference: txRef,
-      },
-    });
-
-    addNotification({
-      type: "PAYMENT_CONFIRMED",
-      title: `🔔 Đơn hàng ${targetOrder.order_number} ĐÃ THANH TOÁN!`,
-      message: `Đã xác nhận thanh toán ${new Intl.NumberFormat("vi-VN").format(targetOrder.total_amount)}đ qua VietQR.`,
-      link: `/sell/orders`,
-    });
-
-    window.dispatchEvent(
-      new CustomEvent("commerce_payment_confirmed", {
-        detail: { orderId, orderNumber: targetOrder.order_number, amount: targetOrder.total_amount },
-      })
+  const updateOrderShippingQuote = async (orderId: string, quoteFee: number, quoteNotes?: string): Promise<Order> => {
+    const currentOrders = getStored<Order[]>(STORAGE_KEYS.ORDERS, orders) || orders;
+    const current = currentOrders.find((order) => order.id === orderId);
+    if (!current) throw new Error("ORDER_NOT_FOUND");
+    const operation = await submitSellerCommand<Order>(
+      "order-shipping-quote",
+      orderId,
+      `/api/orders/${encodeURIComponent(orderId)}/shipping-quote`,
+      { shipping_fee: quoteFee, quote_notes: quoteNotes, expected_version: current.version || 1 }
     );
+    const updatedOrders = (getStored<Order[]>(STORAGE_KEYS.ORDERS, orders) || orders).map((order) =>
+      order.id === orderId ? operation.value : order
+    );
+    setOrdersState(updatedOrders);
+    setStored(STORAGE_KEYS.ORDERS, updatedOrders);
+    return operation.value;
   };
 
-  const reserveStock = (offerId: string, variantId?: string, qty: number = 1) => {
-    const updated = inventory.map((item) => {
-      const matchOffer = item.offer_id === offerId;
-      const matchVariant = variantId ? item.variant_id === variantId : true;
-      if (matchOffer && matchVariant) {
-        const newReserved = item.reserved + qty;
-        return {
-          ...item,
-          reserved: newReserved,
-          available: item.on_hand - newReserved,
-          updated_at: new Date().toISOString(),
-        };
+  const confirmPayment = async (
+    orderId: string,
+    providerTxId?: string,
+    isSimulation: boolean = true,
+    actorRole: "guest" | "seller" = "seller",
+    orderOverride?: Order
+  ): Promise<{ success: boolean; error?: string; order?: Order }> => {
+    const targetOrder = orderOverride || orders.find((o) => o.id === orderId);
+    if (!targetOrder) return { success: false, error: "Không tìm thấy đơn hàng" };
+    const txRef = `test-pay:${orderId}`;
+    try {
+      const paymentPayload = {
+        order_id: targetOrder.id, amount: targetOrder.total_amount,
+        payment_method: targetOrder.payment?.payment_method || "VIETQR",
+        provider_reference: txRef, is_simulation: true,
+      };
+      const result = actorRole === "guest"
+        ? await submitGuestCommand<Order>("test-pay", orderId, "/api/orders/confirm-payment", paymentPayload)
+        : await submitSellerCommand<Order>("test-pay", orderId, "/api/orders/confirm-payment", paymentPayload);
+      const savedOrder = result.raw.order as Order;
+      const currentOrders = getStored<Order[]>(STORAGE_KEYS.ORDERS, orders) || orders;
+      const existsInOrders = currentOrders.some((order) => order.id === orderId);
+      const updatedOrders = existsInOrders
+        ? currentOrders.map((order) => (order.id === orderId ? { ...order, ...savedOrder } : order))
+        : [savedOrder, ...currentOrders];
+      setOrdersState(updatedOrders);
+      setStored(STORAGE_KEYS.ORDERS, updatedOrders);
+      if (result.raw.ledger_entry) {
+        const currentLedger = getStored<LedgerEntry[]>(STORAGE_KEYS.LEDGER, ledger) || ledger;
+        const nextLedger = [result.raw.ledger_entry as LedgerEntry, ...currentLedger.filter((entry) => entry.id !== result.raw.ledger_entry.id)];
+        setLedgerState(nextLedger);
+        setStored(STORAGE_KEYS.LEDGER, nextLedger);
       }
-      return item;
-    });
-    setInventoryState(updated);
-    setStored(STORAGE_KEYS.INVENTORY, updated);
+      return { success: true, order: savedOrder };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : "SERVER_COMMAND_RESULT_UNKNOWN" };
+    }
   };
 
-  const completeOrder = (orderId: string) => {
-    const targetOrder = orders.find((o) => o.id === orderId);
-    if (!targetOrder) return;
-
-    // Deduct stock permanently
-    targetOrder.items?.forEach((item) => {
-      if (item.offer_id) {
-        const invItem = inventory.find((i) => i.offer_id === item.offer_id);
-        if (invItem) {
-          const newOnHand = Math.max(0, invItem.on_hand - item.quantity);
-          const newReserved = Math.max(0, invItem.reserved - item.quantity);
-          const updatedInv = inventory.map((i) =>
-            i.id === invItem.id
-              ? { ...i, on_hand: newOnHand, reserved: newReserved, available: newOnHand - newReserved, updated_at: new Date().toISOString() }
-              : i
-          );
-          setInventoryState(updatedInv);
-          setStored(STORAGE_KEYS.INVENTORY, updatedInv);
-
-          const newMov: InventoryMovement = {
-            id: `mov-${Date.now()}`,
-            organization_id: organization.id,
-            inventory_item_id: invItem.id,
-            offer_name: item.item_name,
-            movement_type: "SALE",
-            quantity: -item.quantity,
-            before_qty: invItem.on_hand,
-            after_qty: newOnHand,
-            reference_type: "ORDER",
-            reference_id: targetOrder.id,
-            note: `Xuất kho hoàn tất đơn ${targetOrder.order_number}`,
-            created_at: new Date().toISOString(),
-          };
-          const updatedMov = [newMov, ...movements];
-          setMovementsState(updatedMov);
-          setStored(STORAGE_KEYS.MOVEMENTS, updatedMov);
+  const updateOrderStatus = async (orderId: string, status: Order["order_status"]): Promise<Order> => {
+    const current = (getStored<Order[]>(STORAGE_KEYS.ORDERS, orders) || orders).find((order) => order.id === orderId);
+    if (!current) throw new Error("ORDER_NOT_FOUND");
+    const operation = await submitSellerCommand<Order>("order-transition", orderId, `/api/orders/${encodeURIComponent(orderId)}/transition`, { target_status: status, expected_version: current.version || 1 });
+    const updatedOrders = (getStored<Order[]>(STORAGE_KEYS.ORDERS, orders) || orders).map((order) => order.id === orderId ? operation.value : order);
+    setOrdersState(updatedOrders);
+    setStored(STORAGE_KEYS.ORDERS, updatedOrders);
+    sharedPullCached = null;
+    if (status === "CANCELLED" || status === "COMPLETED") {
+      try {
+        const fresh = await SyncBridgeService.pullFullStateFromServer();
+        if (fresh?.success && shouldApplyServerSnapshot(localStorage, fresh.revision)) {
+          const nextOffers = Array.isArray(fresh.offers) ? fresh.offers : [];
+          const nextProducts = Array.isArray(fresh.products) ? fresh.products : [];
+          const nextInventory = Array.isArray(fresh.inventory) ? fresh.inventory : [];
+          const nextMovements = Array.isArray(fresh.inventoryMovements) ? fresh.inventoryMovements : [];
+          setOffersState(nextOffers); setStored(STORAGE_KEYS.OFFERS, nextOffers);
+          setProductsState(nextProducts); setStored(STORAGE_KEYS.PRODUCTS, nextProducts);
+          setInventoryState(nextInventory); setStored(STORAGE_KEYS.INVENTORY, nextInventory);
+          setMovementsState(nextMovements); setStored(STORAGE_KEYS.MOVEMENTS, nextMovements);
         }
+      } catch {
+        // Polling loop will converge stock state if immediate pull fails.
       }
-    });
-
-    const updatedOrders = orders.map((o) =>
-      o.id === orderId ? { ...o, order_status: "COMPLETED" as const, updated_at: new Date().toISOString() } : o
-    );
-    setOrdersState(updatedOrders);
-    setStored(STORAGE_KEYS.ORDERS, updatedOrders);
-
-    // Update Transaction to 100% verified & completed
-    const targetTx = transactions.find((t) => t.order_id === orderId);
-    if (targetTx) {
-      const updatedTxs = transactions.map((t) =>
-        t.id === targetTx.id
-          ? {
-              ...t,
-              status: "COMPLETED" as const,
-              verification_completeness_score: 100,
-              is_fully_verified: true,
-              completed_at: new Date().toISOString(),
-            }
-          : t
-      );
-      setTransactionsState(updatedTxs);
-      setStored(STORAGE_KEYS.TRANSACTIONS, updatedTxs);
     }
-
-    // Verification record for Transaction Completed
-    recordVerificationEvent({
-      transactionId: targetTx?.id,
-      entityType: "delivery",
-      entityId: orderId,
-      eventType: "TRANSACTION_COMPLETED",
-      payload: {
-        order_number: targetOrder.order_number,
-        completed_at: new Date().toISOString(),
-      },
-    });
+    return operation.value;
   };
 
-  const updateOrderStatus = (orderId: string, status: Order["order_status"]) => {
-    if (status === "COMPLETED") {
-      completeOrder(orderId);
-      return;
-    }
-    const updated = orders.map((o) =>
-      o.id === orderId ? { ...o, order_status: status, updated_at: new Date().toISOString() } : o
-    );
-    setOrdersState(updated);
-    setStored(STORAGE_KEYS.ORDERS, updated);
+  const acceptServerOrder = (order: Order) => {
+    const current = getStored<Order[]>(STORAGE_KEYS.ORDERS, orders) || orders;
+    const next = [order, ...current.filter((candidate) => candidate.id !== order.id && candidate.order_number !== order.order_number)];
+    setOrdersState(next);
+    setStored(STORAGE_KEYS.ORDERS, next);
+    window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key: STORAGE_KEYS.ORDERS } }));
   };
 
   // BLOCKCHAIN MERKLE ANCHOR WORKER SIMULATION
@@ -2536,30 +2269,47 @@ export function useCommerceStore() {
     return newAnchor;
   };
 
-  const createExpense = (newExp: Omit<Expense, "id" | "created_at">) => {
-    const exp: Expense = {
-      ...newExp,
-      id: `exp-${Date.now()}`,
-      created_at: new Date().toISOString(),
-    };
-    const updated = [exp, ...expenses];
-    setExpensesState(updated);
-    setStored(STORAGE_KEYS.EXPENSES, updated);
-
-    const newLedgerEntry: LedgerEntry = {
-      id: `led-${Date.now()}`,
-      organization_id: organization.id,
-      entry_type: "EXPENSE_LOGGED",
-      direction: "DEBIT",
-      amount: exp.amount,
-      reference_type: "EXPENSE",
-      reference_id: exp.id,
-      description: `Chi phí ${exp.category}: ${exp.description}`,
-      created_at: new Date().toISOString(),
-    };
-    const updatedLedger = [newLedgerEntry, ...ledger];
-    setLedgerState(updatedLedger);
-    setStored(STORAGE_KEYS.LEDGER, updatedLedger);
+  const createExpense = async (newExp: Omit<Expense, "id" | "created_at">): Promise<Expense> => {
+    const scopeKey = "seller";
+    let operation;
+    try {
+      operation = await submitSellerCommand<Expense>("expense-create", scopeKey, "/api/finance/expenses", {
+        category: newExp.category,
+        amount: Math.trunc(Number(newExp.amount)),
+        paid_at: newExp.paid_at,
+        description: newExp.description,
+        receipt_url: newExp.receipt_url,
+      });
+    } catch (error) {
+      if (error instanceof PreviousOperationRecoveredError) {
+        const recoveredRaw = error.result as { expense?: Expense; ledger_entry?: LedgerEntry } | undefined;
+        if (recoveredRaw?.expense) {
+          const currentExpenses = getStored<Expense[]>(STORAGE_KEYS.EXPENSES, expenses) || expenses;
+          const nextExpenses = [recoveredRaw.expense, ...currentExpenses.filter((e) => e.id !== recoveredRaw.expense!.id)];
+          setExpensesState(nextExpenses);
+          setStored(STORAGE_KEYS.EXPENSES, nextExpenses);
+        }
+        if (recoveredRaw?.ledger_entry) {
+          const currentLedger = getStored<LedgerEntry[]>(STORAGE_KEYS.LEDGER, ledger) || ledger;
+          const nextLedger = [recoveredRaw.ledger_entry, ...currentLedger.filter((entry) => entry.id !== recoveredRaw.ledger_entry!.id)];
+          setLedgerState(nextLedger);
+          setStored(STORAGE_KEYS.LEDGER, nextLedger);
+        }
+      }
+      throw error;
+    }
+    const savedExpense = operation.raw.expense || operation.value;
+    const currentExpenses = getStored<Expense[]>(STORAGE_KEYS.EXPENSES, expenses) || expenses;
+    const nextExpenses = [savedExpense, ...currentExpenses.filter((e) => e.id !== savedExpense.id)];
+    setExpensesState(nextExpenses);
+    setStored(STORAGE_KEYS.EXPENSES, nextExpenses);
+    if (operation.raw.ledger_entry) {
+      const currentLedger = getStored<LedgerEntry[]>(STORAGE_KEYS.LEDGER, ledger) || ledger;
+      const nextLedger = [operation.raw.ledger_entry as LedgerEntry, ...currentLedger.filter((entry) => entry.id !== operation.raw.ledger_entry.id)];
+      setLedgerState(nextLedger);
+      setStored(STORAGE_KEYS.LEDGER, nextLedger);
+    }
+    return savedExpense;
   };
 
   // =========================================================================
@@ -2813,96 +2563,142 @@ export function useCommerceStore() {
     addonSelections?: { addonCode: string; quantity: number }[];
     promoCode?: string;
   }): BillingOrder => {
-    const order = BillingService.createBillingOrder({
-      actorId: params.actorId || organization.id,
-      actorType: params.actorType || "ORGANIZATION",
-      actorName: params.actorName || organization.name,
+    const targetActorId = params.actorId || currentContext.actor_id || organization.id;
+    const draftOrder = BillingService.createBillingOrder({
+      actorId: targetActorId,
+      actorType: params.actorType || (currentContext.context_type === "PERSONAL" ? "PERSONAL" : "ORGANIZATION"),
+      actorName: params.actorName || currentContext.display_name || organization.name,
       orderType: params.orderType,
       planCode: params.planCode,
       billingPeriod: params.billingPeriod || "MONTHLY",
       addonSelections: params.addonSelections,
       promoCode: params.promoCode,
     });
+    const pendingPlaceholder: BillingOrder = {
+      ...draftOrder,
+      status: "PENDING",
+    };
 
-    const updatedOrders = [order, ...billingOrders];
+    const updatedOrders = [pendingPlaceholder, ...billingOrders];
     setBillingOrdersState(updatedOrders);
-    setStored(STORAGE_KEYS.BILLING_ORDERS, updatedOrders);
 
-    // If total amount is 0 (e.g. FREE plan or 100% coupon), auto-confirm immediately
-    if (order.total_amount === 0) {
-      confirmBillingOrder(order.id);
-    }
+    createBillingOrderOnServer({
+      actorId: targetActorId,
+      orderType: params.orderType,
+      planCode: params.planCode,
+      billingPeriod: params.billingPeriod || "MONTHLY",
+      addonCode: params.addonSelections?.[0]?.addonCode,
+      addonSelections: params.addonSelections,
+      promoCode: params.promoCode,
+    })
+      .then((serverOrder) => {
+        setBillingOrdersState((prev) => {
+          const next = [serverOrder, ...prev.filter((o) => o.id !== pendingPlaceholder.id && o.id !== serverOrder.id)];
+          if (typeof window !== "undefined" && currentUser?.id) {
+            writeNamespacedDraft(window.localStorage, currentUser.id, targetActorId, "billing_orders", next);
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // Server rejected or unavailable; remove unconfirmed placeholder
+        setBillingOrdersState((prev) => prev.filter((o) => o.id !== pendingPlaceholder.id));
+      });
 
-    return order;
+    return pendingPlaceholder;
   };
 
-  const confirmBillingOrder = (orderId: string) => {
+  const confirmBillingOrder = (orderId: string): Promise<{ ok: boolean; error?: string }> => {
     const targetOrder = billingOrders.find((o) => o.id === orderId);
-    if (!targetOrder) return;
+    const targetActorId = targetOrder?.actor_id || currentContext.actor_id || organization.id;
 
-    const { updatedOrder, updatedSubscription, invoice } =
-      BillingService.processPaymentWebhook(targetOrder, subscription);
+    // Server-authoritative confirmation: regular users receive 403 FORBIDDEN_BILLING_WRITE
+    // and local subscription/orders/invoices remain completely unchanged.
+    return confirmBillingOrderOnServer(targetActorId, orderId)
+      .then(({ order: updatedOrder, invoice, subscription: serverSub }) => {
+        setBillingOrdersState((prev) => {
+          const next = prev.map((o) => (o.id === orderId ? updatedOrder : o));
+          if (!next.some((o) => o.id === updatedOrder.id)) next.unshift(updatedOrder);
+          return next;
+        });
+        setBillingInvoicesState((prev) =>
+          prev.some((inv) => inv.id === invoice.id || inv.billing_order_id === orderId)
+            ? prev
+            : [invoice, ...prev]
+        );
+        if (serverSub) {
+          persistActorSubscription(serverSub);
+        }
+        const newNotif: AppNotification = {
+          id: `notif-bill-${Date.now()}`,
+          organization_id: organization.id,
+          title: "Gói Dịch Vụ Đã Kích Hoạt",
+          message: `Thanh toán ${updatedOrder.order_number} thành công! Gói ${serverSub?.plan_code || ""} đã được kích hoạt.`,
+          type: "ORDER",
+          is_read: false,
+          created_at: new Date().toISOString(),
+        };
+        setNotificationsState((prev) => [newNotif, ...prev]);
+        return { ok: true };
+      })
+      .catch((err) => {
+        // Do NOT mutate subscription/orders/invoices locally on 403/error
+        return { ok: false, error: err instanceof Error ? err.message : "Chờ PLATFORM_ADMIN xác nhận thanh toán." };
+      });
+  };
 
-    // Update orders list
-    const updatedOrders = billingOrders.map((o) => (o.id === orderId ? updatedOrder : o));
-    setBillingOrdersState(updatedOrders);
-    setStored(STORAGE_KEYS.BILLING_ORDERS, updatedOrders);
-
-    // Update active subscription and list of subscriptions
-    setSubscriptionState(updatedSubscription);
-    setStored(STORAGE_KEYS.SUBSCRIPTION, updatedSubscription);
-
-    const updatedSubs = subscriptions.map((s) => (s.actor_id === updatedSubscription.actor_id ? updatedSubscription : s));
-    if (!subscriptions.some((s) => s.actor_id === updatedSubscription.actor_id)) {
-      updatedSubs.push(updatedSubscription);
-    }
+  const persistActorSubscription = (updatedSub: Subscription, latestSubsInput?: Subscription[]) => {
+    const latestSubs =
+      latestSubsInput || getStored<Subscription[]>(STORAGE_KEYS.SUBSCRIPTIONS, subscriptions) || subscriptions;
+    const updatedSubs = BillingService.upsertSubscriptionInList(latestSubs, updatedSub);
     setSubscriptionsState(updatedSubs);
     setStored(STORAGE_KEYS.SUBSCRIPTIONS, updatedSubs);
 
-    if (currentContext.actor_id === updatedSubscription.actor_id) {
-      const updatedCtx = { ...currentContext, plan_code: updatedSubscription.plan_code };
+    const activeCtx = getStored<WorkContext>(STORAGE_KEYS.ACTIVE_CONTEXT, currentContext) || currentContext;
+    if (updatedSub.actor_id === activeCtx.actor_id) {
+      setSubscriptionState(updatedSub);
+      setStored(STORAGE_KEYS.SUBSCRIPTION, updatedSub);
+      const updatedCtx = { ...activeCtx, plan_code: updatedSub.plan_code };
       setCurrentContextState(updatedCtx);
       setStored(STORAGE_KEYS.ACTIVE_CONTEXT, updatedCtx);
     }
-
-    // Add invoice
-    const updatedInvoices = [invoice, ...billingInvoices];
-    setBillingInvoicesState(updatedInvoices);
-    setStored(STORAGE_KEYS.BILLING_INVOICES, updatedInvoices);
-
-    // Add notification
-    const newNotif: AppNotification = {
-      id: `notif-bill-${Date.now()}`,
-      organization_id: organization.id,
-      title: "Gói Dịch Vụ Đã Kích Hoạt",
-      message: `Thanh toán ${updatedOrder.order_number} thành công! Gói ${updatedSubscription.plan_code} đã được kích hoạt.`,
-      type: "ORDER",
-      is_read: false,
-      created_at: new Date().toISOString(),
-    };
-    const updatedNotifs = [newNotif, ...notifications];
-    setNotificationsState(updatedNotifs);
-    setStored(STORAGE_KEYS.NOTIFICATIONS, updatedNotifs);
-
-    return { updatedOrder, updatedSubscription, invoice };
   };
 
-  const cancelSubscription = () => {
-    const updated = BillingService.cancelSubscription(subscription);
-    setSubscriptionState(updated);
-    setStored(STORAGE_KEYS.SUBSCRIPTION, updated);
+  const mutateActiveActorSubscription = (transform: (sub: Subscription) => Subscription) => {
+    const activeCtx = getStored<WorkContext>(STORAGE_KEYS.ACTIVE_CONTEXT, currentContext) || currentContext;
+    const latestSub = getStored<Subscription>(STORAGE_KEYS.SUBSCRIPTION, subscription) || subscription;
+    const latestSubs = getStored<Subscription[]>(STORAGE_KEYS.SUBSCRIPTIONS, subscriptions) || subscriptions;
+    const { updatedSubscription } = BillingService.mutateActorSubscription(
+      activeCtx.actor_id,
+      latestSub,
+      latestSubs,
+      transform
+    );
+    persistActorSubscription(updatedSubscription, latestSubs);
   };
 
-  const schedulePlanDowngrade = (targetPlanCode: BillingPlanCode) => {
-    const updated = BillingService.scheduleDowngrade(subscription, targetPlanCode);
-    setSubscriptionState(updated);
-    setStored(STORAGE_KEYS.SUBSCRIPTION, updated);
+  const cancelSubscription = async () => {
+    const activeCtx = getStored<WorkContext>(STORAGE_KEYS.ACTIVE_CONTEXT, currentContext) || currentContext;
+    await cancelBillingRenewalOnServer(activeCtx.actor_id);
+    mutateActiveActorSubscription((sub) => BillingService.cancelSubscription(sub));
   };
 
-  const reactivateSubscription = () => {
-    const updated = BillingService.reactivateSubscription(subscription);
-    setSubscriptionState(updated);
-    setStored(STORAGE_KEYS.SUBSCRIPTION, updated);
+  const schedulePlanDowngrade = async (targetPlanCode: BillingPlanCode, billingPeriod: BillingPeriod = "MONTHLY") => {
+    const activeCtx = getStored<WorkContext>(STORAGE_KEYS.ACTIVE_CONTEXT, currentContext) || currentContext;
+    await switchBillingPlanOnServer(activeCtx.actor_id, targetPlanCode, billingPeriod);
+    mutateActiveActorSubscription((sub) => BillingService.scheduleDowngrade(sub, targetPlanCode));
+  };
+
+  const reactivateSubscription = async () => {
+    const activeCtx = getStored<WorkContext>(STORAGE_KEYS.ACTIVE_CONTEXT, currentContext) || currentContext;
+    await reactivateBillingRenewalOnServer(activeCtx.actor_id);
+    mutateActiveActorSubscription((sub) => BillingService.reactivateSubscription(sub));
+  };
+
+  const cancelAddonRenewal = async (addonCode: string) => {
+    const activeCtx = getStored<WorkContext>(STORAGE_KEYS.ACTIVE_CONTEXT, currentContext) || currentContext;
+    await cancelAddonRenewalOnServer(activeCtx.actor_id, addonCode);
+    mutateActiveActorSubscription((sub) => BillingService.setAddonAutoRenew(sub, addonCode, false));
   };
 
   // ==========================================
@@ -2913,36 +2709,22 @@ export function useCommerceStore() {
     price?: number;
   }): Promise<TemplateLicense> => {
     const targetTemplate = STORE_TEMPLATES.find((t) => t.id === params.templateId || t.code === params.templateId) || STORE_TEMPLATES[0];
-    const actorId = currentContext.actor_id || personalActor.id;
-    const actorType = currentContext.context_type || "PERSONAL";
-
-    const newLicense: TemplateLicense = {
-      id: `lic_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      actor_id: actorId,
-      actor_type: actorType,
-      template_id: targetTemplate.id,
-      template_code: targetTemplate.code,
-      purchase_order_id: `tpl_ord_${Date.now()}`,
-      status: "ACTIVE",
-      purchased_at: new Date().toISOString(),
-      price_snapshot: params.price ?? targetTemplate.price,
-      currency_snapshot: "VND",
-    };
-
-    const updated = [newLicense, ...templateLicenses.filter((l) => !(l.actor_id === actorId && l.template_id === targetTemplate.id))];
+    const res = await fetch("/api/templates/purchase", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ templateId: targetTemplate.id }),
+    });
+    const result = await res.json().catch(() => null);
+    if (!res.ok || !result?.success || !result?.license) {
+      throw new Error(result?.code || result?.error || "TEMPLATE_PURCHASE_FAILED");
+    }
+    rememberServerRevision(localStorage, result.revision);
+    const savedLicense = result.license as TemplateLicense;
+    const current = getStored<TemplateLicense[]>(STORAGE_KEYS.TEMPLATE_LICENSES, templateLicenses) || templateLicenses;
+    const updated = [savedLicense, ...current.filter((l) => l.id !== savedLicense.id && !(l.actor_id === savedLicense.actor_id && l.template_id === savedLicense.template_id))];
     setTemplateLicensesState(updated);
     setStored(STORAGE_KEYS.TEMPLATE_LICENSES, updated);
-
-    // Sync to Server API
-    try {
-      await fetch("/api/templates/purchase", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ license: newLicense }),
-      });
-    } catch (err) {
-      console.warn("Failed to push template license to server:", err);
-    }
 
     addNotification({
       title: "Mở khóa Mẫu Giao Diện thành công",
@@ -2951,82 +2733,59 @@ export function useCommerceStore() {
       link: "/store?tab=TEMPLATES",
     });
 
-    return newLicense;
+    return savedLicense;
   };
 
   const applyStoreTemplate = async (templateId: string): Promise<boolean> => {
     const targetTemplate = STORE_TEMPLATES.find((t) => t.id === templateId || t.code === templateId) || STORE_TEMPLATES[0];
-    const actorId = currentContext.actor_id || personalActor.id;
-
-    const isOwned = TemplateEntitlementService.isTemplateOwnedByActor({
-      template: targetTemplate,
-      actorId,
-      licenses: templateLicenses,
+    const current = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
+    const res = await fetch("/api/templates/apply", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        storeId: current.id || current.slug || "store_default",
+        templateId: targetTemplate.id,
+      }),
     });
-
-    if (!isOwned) {
-      addNotification({
-        title: "Chưa mở khóa bản quyền",
-        message: `Mẫu giao diện "${targetTemplate.name}" là mẫu Cao Cấp. Vui lòng thanh toán bản quyền để áp dụng.`,
-        type: "WARNING",
-      });
-      return false;
+    const result = await res.json().catch(() => null);
+    if (!res.ok || !result?.success || !result?.store) {
+      if (result?.code === "UNAUTHORIZED_TEMPLATE_PURCHASE_REQUIRED") {
+        addNotification({
+          title: "Chưa mở khóa bản quyền",
+          message: `Mẫu giao diện "${targetTemplate.name}" là mẫu Cao Cấp. Vui lòng thanh toán bản quyền để áp dụng.`,
+          type: "WARNING",
+        });
+        return false;
+      }
+      throw new Error(result?.code || result?.error || "TEMPLATE_APPLY_FAILED");
     }
-
-    const updatedStore: Store = {
-      ...store,
-      active_template_id: targetTemplate.id,
-      template_version: targetTemplate.version,
-      customization: {
-        ...(store.customization || {}),
-        brand_color: targetTemplate.design_tokens.color_palette_default.primary,
-        accent_color: targetTemplate.design_tokens.color_palette_default.accent,
-      },
-      updated_at: new Date().toISOString(),
-    };
-
-    setStoreState(updatedStore);
-    setStored(STORAGE_KEYS.STORE, updatedStore);
-    SyncBridgeService.syncStoreToServer(updatedStore, paymentAccounts);
-
-    // Notify backend
-    try {
-      await fetch("/api/templates/apply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          storeId: store.id || "store_default",
-          templateId: targetTemplate.id,
-          actorId,
-        }),
-      });
-    } catch (err) {
-      console.warn("Failed to sync apply template to server:", err);
+    rememberServerRevision(localStorage, result.revision);
+    const savedStore = result.store as Store;
+    setStoreState(savedStore);
+    setStored(STORAGE_KEYS.STORE, savedStore);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key: STORAGE_KEYS.STORE } }));
     }
 
     addNotification({
       title: "Áp dụng Mẫu Giao Diện thành công",
       message: `Cửa hàng đã được chuyển sang mẫu "${targetTemplate.name}". Dữ liệu sản phẩm và đơn hàng được giữ nguyên vẹn 100%.`,
       type: "SUCCESS",
-      link: store.slug ? `/${store.slug}` : "/auto",
+      link: savedStore.slug ? `/${savedStore.slug}` : "/auto",
     });
 
     return true;
   };
 
-  const updateStoreCustomization = (customization: Partial<StoreCustomizationSettings>) => {
-    const updatedStore: Store = {
-      ...store,
+  const updateStoreCustomization = async (customization: Partial<StoreCustomizationSettings>): Promise<Store> => {
+    const current = getStored<Store>(STORAGE_KEYS.STORE, store) || store;
+    return await updateStore({
       customization: {
-        ...(store.customization || {}),
+        ...(current.customization || {}),
         ...customization,
       },
-      updated_at: new Date().toISOString(),
-    };
-
-    setStoreState(updatedStore);
-    setStored(STORAGE_KEYS.STORE, updatedStore);
-    SyncBridgeService.syncStoreToServer(updatedStore, paymentAccounts);
+    });
   };
 
   // ==========================================
@@ -3083,14 +2842,21 @@ export function useCommerceStore() {
     const currentReviews = getStored<TransactionReview[]>(STORAGE_KEYS.REVIEWS, reviews) || [];
     const updated = [review, ...currentReviews.filter((r) => r.id !== review.id)];
 
+    // Sync to server database before committing to local state/storage
+    const serverRes = await SyncBridgeService.submitReviewToServer(review);
+    if (!serverRes.success) {
+      throw new Error("Không thể lưu đánh giá lên máy chủ.");
+    }
+
+    const baseReviews = serverRes.review
+      ? [serverRes.review, ...currentReviews.filter((r) => r.id !== serverRes.review!.id)]
+      : updated;
+
     // Run Double-Blind reveal check
-    const { updatedReviews } = ReviewRevealService.processDoubleBlindReveal(updated);
+    const { updatedReviews } = ReviewRevealService.processDoubleBlindReveal(baseReviews);
 
     setReviewsState(updatedReviews);
     setStored(STORAGE_KEYS.REVIEWS, updatedReviews);
-
-    // Sync to server database
-    SyncBridgeService.submitReviewToServer(review);
 
     addNotification({
       type: "ORDER_STATUS_CHANGED" as any,
@@ -3099,7 +2865,7 @@ export function useCommerceStore() {
       link: `/transactions`,
     });
 
-    return review;
+    return serverRes.review || review;
   };
 
   const updateReview = async (reviewId: string, updates: { overall_rating?: number; comment?: string }) => {
@@ -3274,20 +3040,9 @@ export function useCommerceStore() {
     return result;
   };
 
-  const totalSales = orders.reduce((acc, o) => (o.order_status !== "CANCELLED" ? acc + o.total_amount : acc), 0);
-  const totalCashReceived = orders.reduce(
-    (acc, o) => (o.payment?.payment_status === "PAID" ? acc + o.total_amount : acc),
-    0
-  );
-  const totalReceivable = totalSales - totalCashReceived;
-  const totalCOGS = orders.reduce((acc, o) => {
-    if (o.order_status === "CANCELLED") return acc;
-    const cogs = o.items?.reduce((itemAcc, it) => itemAcc + it.cost_price * it.quantity, 0) || 0;
-    return acc + cogs;
-  }, 0);
-  const grossProfit = totalSales - totalCOGS;
-  const totalOperatingExpenses = expenses.reduce((acc, exp) => acc + exp.amount, 0);
-  const estimatedNetProfit = grossProfit - totalOperatingExpenses;
+  const financials = computeFinancialMetrics(orders, expenses);
+
+  const effectiveStore = resolveContextStore(currentContext, store);
 
   return {
     isLoaded,
@@ -3296,7 +3051,7 @@ export function useCommerceStore() {
     organizations,
     organizationMembers,
     currentContext,
-    store,
+    store: effectiveStore,
     categories,
     collections,
     offers,
@@ -3372,7 +3127,6 @@ export function useCommerceStore() {
     addProduct,
     updateProduct,
     deleteProduct,
-    syncProductsFromOfferItems,
     updateProductStatus,
     updateManualAvailability,
     restockProduct,
@@ -3385,6 +3139,7 @@ export function useCommerceStore() {
     acceptQuotation,
     claimGuestQuotations,
     createOrder,
+    acceptServerOrder,
     confirmPayment,
     updateOrderStatus,
     createExpense,
@@ -3409,17 +3164,8 @@ export function useCommerceStore() {
     cancelSubscription,
     schedulePlanDowngrade,
     reactivateSubscription,
+    cancelAddonRenewal,
     // Financials
-    financials: {
-      totalSales,
-      totalCashReceived,
-      totalReceivable,
-      totalCOGS,
-      grossProfit,
-      totalOperatingExpenses,
-      estimatedNetProfit,
-      ordersCount: orders.length,
-      averageOrderValue: orders.length ? totalSales / orders.length : 0,
-    },
+    financials,
   };
 }

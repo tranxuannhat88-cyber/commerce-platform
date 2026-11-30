@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -24,7 +24,7 @@ import {
 import { useCommerceStore } from "@/lib/db/store";
 import { formatVND, formatDate, formatDateTime } from "@/lib/utils";
 import { CopyButton } from "@/components/shared/copy-button";
-import { VerificationRecord } from "@/types";
+import { Order, Store, Transaction, VerificationRecord } from "@/types";
 import { MerkleTree } from "@/core/verification/merkle";
 
 export default function TransactionPassportPage() {
@@ -44,11 +44,105 @@ export default function TransactionPassportPage() {
   } = useCommerceStore();
   const [selectedRecord, setSelectedRecord] = useState<VerificationRecord | null>(null);
   const [isTampered, setIsTampered] = useState(false);
+  const [serverOrder, setServerOrder] = useState<Order | null>(null);
+  const [serverStore, setServerStore] = useState<Store | null>(null);
+  const [isLoadingServer, setIsLoadingServer] = useState(true);
 
-  const transaction = transactions.find((t) => t.id === txId || t.transaction_code === txId) || transactions[0];
-  const matchedOrder = orders.find(
-    (o) => o.id === transaction?.order_id || o.order_number === transaction?.order_number
+  useEffect(() => {
+    let cancelled = false;
+    if (!txId) {
+      setIsLoadingServer(false);
+      return;
+    }
+    const loadOrderPassport = async () => {
+      try {
+        let found: Order | null = null;
+        const guestRes = await fetch(`/api/orders/lookup?order_number=${encodeURIComponent(txId)}`, {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (guestRes.ok) {
+          const guestData = await guestRes.json();
+          if (guestData?.success && guestData.order) found = guestData.order as Order;
+        }
+        if (!found) {
+          const sellerRes = await fetch("/api/sync/orders", {
+            credentials: "same-origin",
+            cache: "no-store",
+          });
+          if (sellerRes.ok) {
+            const sellerData = await sellerRes.json();
+            const list: Order[] = Array.isArray(sellerData?.orders) ? sellerData.orders : [];
+            found = list.find((o) => o.id === txId || o.order_number === txId || `tx-${o.order_number}` === txId) || null;
+          }
+        }
+        if (found && !cancelled) {
+          setServerOrder(found);
+          const storeRes = await fetch("/api/sync/store", { cache: "no-store" });
+          if (storeRes.ok) {
+            const storeData = await storeRes.json();
+            const storesList: Store[] = Array.isArray(storeData?.stores)
+              ? storeData.stores
+              : storeData?.store
+                ? [storeData.store]
+                : [];
+            const matchedStore = storesList.find((s) => s.id === found!.store_id);
+            if (matchedStore && !cancelled) setServerStore(matchedStore);
+          }
+        }
+      } catch {
+        // Keep fail-closed when lookup fails
+      } finally {
+        if (!cancelled) setIsLoadingServer(false);
+      }
+    };
+    void loadOrderPassport();
+    return () => {
+      cancelled = true;
+    };
+  }, [txId]);
+
+  const directTransaction = transactions.find(
+    (t) => t.id === txId || t.transaction_code === txId || t.order_id === txId || t.order_number === txId
   );
+  const matchedOrder =
+    serverOrder ||
+    orders.find((o) => o.id === txId || o.order_number === txId || `tx-${o.order_number}` === txId) ||
+    (directTransaction
+      ? orders.find((o) => o.id === directTransaction.order_id || o.order_number === directTransaction.order_number)
+      : undefined);
+
+  const resolvedStore = serverStore || (matchedOrder && store?.id === matchedOrder.store_id ? store : undefined);
+  const transaction: Transaction | undefined =
+    directTransaction ||
+    (matchedOrder
+      ? {
+          id: txId,
+          organization_id: matchedOrder.organization_id,
+          transaction_code: `TX-${matchedOrder.order_number}`,
+          order_id: matchedOrder.id,
+          order_number: matchedOrder.order_number,
+          quotation_version: matchedOrder.version || 1,
+          buyer_party_id: matchedOrder.customer_id,
+          buyer_participant_type: matchedOrder.buyer_participant_type,
+          buyer_guest_identity_id: matchedOrder.buyer_guest_identity_id,
+          claimed_by_actor_id: matchedOrder.claimed_by_actor_id,
+          buyer_name: matchedOrder.customer_name,
+          seller_name: resolvedStore?.store_name,
+          total_amount: matchedOrder.total_amount,
+          status:
+            matchedOrder.order_status === "COMPLETED"
+              ? "COMPLETED"
+              : matchedOrder.order_status === "CANCELLED"
+                ? "CANCELLED"
+                : "ACTIVE",
+          verification_completeness_score:
+            matchedOrder.order_status === "COMPLETED" ? 100 : matchedOrder.payment?.payment_status === "PAID" ? 80 : 60,
+          is_fully_verified: matchedOrder.order_status === "COMPLETED",
+          created_at: matchedOrder.created_at,
+          completed_at: matchedOrder.order_status === "COMPLETED" ? matchedOrder.updated_at : undefined,
+        }
+      : undefined);
 
   const txRecords = verificationRecords.filter(
     (vr) =>
@@ -58,6 +152,14 @@ export default function TransactionPassportPage() {
       vr.entity_id === transaction?.request_id ||
       vr.entity_id === transaction?.quotation_id
   );
+
+  if (isLoadingServer && !transaction) {
+    return (
+      <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950 flex items-center justify-center p-6 text-center">
+        <p className="text-sm font-semibold text-neutral-500">Đang xác thực Transaction Passport...</p>
+      </div>
+    );
+  }
 
   if (!transaction) {
     return (
@@ -76,7 +178,7 @@ export default function TransactionPassportPage() {
   const realSellerName =
     (rawSeller && rawSeller !== "CÔNG TY TNHH KỸ THUẬT 2K" && rawSeller !== "Doanh nghiệp" && rawSeller !== "Chưa có tổ chức")
       ? rawSeller
-      : (store.store_name || currentUser?.full_name || personalActor.display_name || organization.name || "Nhà bán hàng");
+      : (resolvedStore?.store_name || store.store_name || currentUser?.full_name || personalActor.display_name || organization.name || "Nhà bán hàng");
 
   const realBuyerName = transaction.buyer_name || matchedOrder?.customer_name || "Khách Hàng";
   const realTotal = transaction.total_amount || matchedOrder?.total_amount || 0;

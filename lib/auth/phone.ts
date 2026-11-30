@@ -43,6 +43,17 @@ export class PhoneNormalizationService {
   }
 
   /**
+   * Kiểm tra tính hợp lệ của số điện thoại (Việt Nam hoặc quốc tế E.164 bắt đầu bằng '+')
+   */
+  public static isValidPhone(rawPhone: string): boolean {
+    if (!rawPhone) return false;
+    if (this.isValidVietnamPhone(rawPhone)) return true;
+    const cleaned = rawPhone.replace(/[\s\.\-\(\)]/g, "");
+    if (!cleaned.startsWith("+")) return false;
+    return /^\+[1-9][0-9]{7,14}$/.test(cleaned);
+  }
+
+  /**
    * Định dạng hiển thị đẹp cho người dùng
    * Ví dụ: "+84988123456" -> "0988 123 456"
    */

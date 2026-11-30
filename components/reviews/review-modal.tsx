@@ -31,7 +31,14 @@ export function ReviewModal({
 
   if (!isOpen) return null;
 
-  const currentActorId = currentContext.actor_id || currentUser?.id || "merchant_seller";
+  const buyerPartyActorId =
+    order?.buyer_guest_identity_id || (order ? `buyer:${order.id}` : "guest_buyer");
+  const sellerPartyActorId =
+    order?.organization_id || transaction?.organization_id || "seller_default";
+  const currentActorId =
+    activeRole === "BUYER"
+      ? buyerPartyActorId
+      : currentContext.actor_id || sellerPartyActorId || currentUser?.id || "merchant_seller";
   const eligibility = ReviewEligibilityService.checkEligibility({
     transaction,
     order,
@@ -53,7 +60,7 @@ export function ReviewModal({
     quality_rating?: number;
     comment?: string;
   }) => {
-    const sellerActorId = transaction?.organization_id || order?.organization_id || "seller_default";
+    const sellerActorId = sellerPartyActorId;
 
     await submitReview({
       transaction_id: targetTxId,
@@ -61,7 +68,7 @@ export function ReviewModal({
       order_number: targetOrderNumber,
       reviewer_actor_id: currentActorId,
       reviewer_actor_type: currentContext.context_type,
-      reviewer_name: currentContext.display_name || currentUser?.full_name || order?.customer_name,
+      reviewer_name: order?.customer_name || currentContext.display_name || currentUser?.full_name,
       reviewee_actor_id: sellerActorId,
       reviewee_name: sellerDisplayName,
       reviewer_role: "BUYER",
@@ -85,7 +92,7 @@ export function ReviewModal({
     cooperation_rating: number;
     comment?: string;
   }) => {
-    const buyerActorId = transaction?.organization_id || order?.id || "buyer_default";
+    const buyerActorId = buyerPartyActorId;
 
     await submitReview({
       transaction_id: targetTxId,

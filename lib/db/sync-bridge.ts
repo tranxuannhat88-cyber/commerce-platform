@@ -1,16 +1,25 @@
 import { Offer, Store, ActorPaymentAccount, Order, Product, Organization, PersonalActor } from "@/types";
+import { rememberServerRevision } from "@/lib/client/server-revision";
 
 export interface ServerFullState {
   success: boolean;
+  actor_id?: string;
   store: Store | null;
   offers: Offer[];
   products: Product[];
   orders: Order[];
+  inventory?: import("@/types").InventoryItem[];
+  inventoryMovements?: import("@/types").InventoryMovement[];
   paymentAccounts: ActorPaymentAccount[];
+  ledger?: import("@/types").LedgerEntry[];
+  expenses?: import("@/types").Expense[];
+  templateLicenses?: import("@/types").TemplateLicense[];
   organizations?: Organization[];
   sellerProfile?: any;
   reviews?: any[];
+  quotations?: import("@/types").Quotation[];
   last_updated_at?: string;
+  revision?: number;
 }
 
 export class SyncBridgeService {
@@ -47,7 +56,10 @@ export class SyncBridgeService {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      return res.ok;
+      if (!res.ok) return false;
+      const result = await res.json().catch(() => null);
+      rememberServerRevision(localStorage, result?.revision);
+      return true;
     } catch (err) {
       console.warn("pushFullStateToServer warning:", err);
       return false;
@@ -63,7 +75,10 @@ export class SyncBridgeService {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ offer }),
       });
-      return res.ok;
+      if (!res.ok) return false;
+      const result = await res.json().catch(() => null);
+      rememberServerRevision(localStorage, result?.revision);
+      return true;
     } catch (err) {
       console.warn("Background syncOfferToServer warning:", err);
       return false;
@@ -80,7 +95,10 @@ export class SyncBridgeService {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ offers }),
       });
-      return res.ok;
+      if (!res.ok) return false;
+      const result = await res.json().catch(() => null);
+      rememberServerRevision(localStorage, result?.revision);
+      return true;
     } catch (err) {
       console.warn("Background syncAllOffersToServer warning:", err);
       return false;
@@ -95,9 +113,27 @@ export class SyncBridgeService {
       const res = await fetch(`/api/sync/offers?id=${encodeURIComponent(offerId)}`, {
         method: "DELETE",
       });
-      return res.ok;
+      if (!res.ok) return false;
+      const result = await res.json().catch(() => null);
+      rememberServerRevision(localStorage, result?.revision);
+      return true;
     } catch (err) {
       console.warn("Background deleteOfferFromServer warning:", err);
+      return false;
+    }
+  }
+
+  public static async deleteProductFromServer(productId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`/api/inventory/products?id=${encodeURIComponent(productId)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) return false;
+      const result = await res.json().catch(() => null);
+      rememberServerRevision(localStorage, result?.revision);
+      return true;
+    } catch (err) {
+      console.warn("Background deleteProductFromServer warning:", err);
       return false;
     }
   }
@@ -122,14 +158,53 @@ export class SyncBridgeService {
     try {
       const res = await fetch("/api/sync/store", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ store, paymentAccounts, sellerProfile }),
       });
-      return res.ok;
+      if (!res.ok) return false;
+      const result = await res.json().catch(() => null);
+      rememberServerRevision(localStorage, result?.revision);
+      return true;
     } catch (err) {
       console.warn("Background syncStoreToServer warning:", err);
       return false;
     }
+  }
+
+
+  public static async saveStoreToServer(
+    store: Store,
+    paymentAccounts?: ActorPaymentAccount[],
+    sellerProfile?: {
+      actor_id?: string;
+      actor_type?: "PERSONAL" | "ORGANIZATION";
+      display_name?: string;
+      full_name?: string;
+      org_name?: string;
+      avatar_url?: string;
+      phone?: string;
+      email?: string;
+    },
+    options?: { replacePaymentAccounts?: boolean }
+  ): Promise<Store> {
+    const res = await fetch("/api/sync/store", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        store,
+        paymentAccounts,
+        sellerProfile,
+        ...(options?.replacePaymentAccounts ? { replace_payment_accounts: true } : {}),
+      }),
+    });
+    const result = await res.json().catch(() => null);
+    if (!res.ok || !result?.success || !result?.store) {
+      throw new Error(result?.error || result?.code || "STORE_SAVE_FAILED");
+    }
+    rememberServerRevision(localStorage, result.revision);
+    return result.store as Store;
   }
 
   /**
@@ -253,6 +328,46 @@ export class SyncBridgeService {
       return res.ok;
     } catch (err) {
       return false;
+    }
+  }
+
+  /**
+   * Xác nhận thanh toán đơn hàng trên máy chủ (POST /api/orders/confirm-payment)
+   */
+  public static async confirmPaymentOnServer(payload: {
+    order_id: string;
+    amount: number;
+    payment_method?: string;
+    provider_reference?: string;
+    idempotency_key: string;
+    is_simulation?: boolean;
+  }): Promise<{
+    success: boolean;
+    code?: string;
+    order?: Order;
+    ledger_entry?: import("@/types").LedgerEntry;
+    error?: string;
+    status: number;
+  }> {
+    try {
+      const res = await fetch("/api/orders/confirm-payment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      return {
+        ...data,
+        status: res.status,
+      };
+    } catch (err: any) {
+      console.error("confirmPaymentOnServer network error:", err);
+      return {
+        success: false,
+        code: "NETWORK_ERROR",
+        error: err?.message || "Lỗi kết nối máy chủ",
+        status: 0,
+      };
     }
   }
 }

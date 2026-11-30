@@ -1,4 +1,4 @@
-import { StoreTemplate } from "@/types";
+import type { StoreTemplate } from "@/types";
 
 /**
  * STORE TEMPLATE SYSTEM & TEMPLATE MARKETPLACE DEFINITIONS

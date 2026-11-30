@@ -1,5 +1,7 @@
 "use client";
 
+import { DarkSelect } from "@/components/shared/dark-select";
+
 import { useState } from "react";
 import {
   Warehouse,
@@ -20,7 +22,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
-import { formatDateTime, formatVND } from "@/lib/utils";
+import { formatDateTime, formatVND, formatThousands, parseThousands } from "@/lib/utils";
 import { MovementType, ProductStatus, AvailabilityStatus, Product } from "@/types";
 import { ProductAvailabilityService } from "@/lib/inventory/availability";
 import { ConfirmModal } from "@/components/shared/confirm-modal";
@@ -31,6 +33,7 @@ export default function InventoryPage() {
     inventory,
     movements,
     warehouses,
+    updateProduct,
     updateProductStatus,
     updateManualAvailability,
     restockProduct,
@@ -41,10 +44,16 @@ export default function InventoryPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedFilter, setSelectedFilter] = useState<string>("ALL");
 
-  // Delete & Restock Modal States
+  // Delete, Cost Edit & Restock Modal States
   const [deletingProduct, setDeletingProduct] = useState<Product | null>(null);
-  const [restockModalProduct, setRestockModalProduct] = useState<{ id: string; name: string } | null>(null);
+  const [restockModalProduct, setRestockModalProduct] = useState<Product | null>(null);
   const [restockQty, setRestockQty] = useState(10);
+  const [restockVariantId, setRestockVariantId] = useState<string | undefined>(undefined);
+  const [restockCostInput, setRestockCostInput] = useState("");
+  const [editingCostProductId, setEditingCostProductId] = useState<string | null>(null);
+  const [editingCostValue, setEditingCostValue] = useState("");
+  const [savingCostId, setSavingCostId] = useState<string | null>(null);
+  const [inventoryNotice, setInventoryNotice] = useState<string | null>(null);
 
   const filteredProducts = products.filter((p) => {
     const matchSearch =
@@ -134,6 +143,10 @@ export default function InventoryPage() {
         return <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800">Nhập hàng</span>;
       case "SALE":
         return <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-800">Xuất bán đơn</span>;
+      case "RESERVATION":
+        return <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800">Giữ chỗ đơn</span>;
+      case "RESERVATION_RELEASE":
+        return <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-100 text-sky-800">Nhả giữ chỗ</span>;
       case "RETURN":
         return <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800">Trả hàng</span>;
       case "DAMAGED":
@@ -265,13 +278,20 @@ export default function InventoryPage() {
       )}
 
       {/* TAB A: PRODUCT LIBRARY & AVAILABILITY CONTROLS */}
+      {inventoryNotice && (
+        <div role="alert" className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+          <span>{inventoryNotice}</span>
+          <button type="button" onClick={() => setInventoryNotice(null)} className="cursor-pointer opacity-70 hover:opacity-100">✕</button>
+        </div>
+      )}
       {activeTab === "PRODUCTS" && (
-        <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden shadow-xs">
+        <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto shadow-xs">
           <table className="w-full text-left text-xs">
             <thead className="bg-neutral-50 dark:bg-neutral-800/60 text-neutral-500 border-b border-neutral-200 dark:border-neutral-800 uppercase font-bold text-[10px] tracking-wider">
               <tr>
                 <th className="py-3.5 px-4">Sản Phẩm & SKU</th>
                 <th className="py-3.5 px-4">Giá Bán</th>
+                <th className="py-3.5 px-4">Giá Vốn</th>
                 <th className="py-3.5 px-4">Tồn Khả Dụng</th>
                 <th className="py-3.5 px-4">Trạng Thái Kinh Doanh</th>
                 <th className="py-3.5 px-4">Khả Dụng Tồn Kho</th>
@@ -280,6 +300,7 @@ export default function InventoryPage() {
             </thead>
             <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
               {filteredProducts.map((p) => {
+                const isEditingCost = editingCostProductId === p.id;
                 return (
                   <tr key={p.id} className="hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
                     <td className="py-3.5 px-4">
@@ -300,6 +321,71 @@ export default function InventoryPage() {
                     <td className="py-3.5 px-4 font-bold text-blue-600 dark:text-blue-400">
                       {formatVND(p.price)}
                     </td>
+                    <td className="py-3.5 px-4">
+                      {isEditingCost ? (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            autoFocus
+                            placeholder="Giá vốn"
+                            value={editingCostValue}
+                            onChange={(e) => setEditingCostValue(formatThousands(e.target.value))}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                setEditingCostProductId(null);
+                              }
+                            }}
+                            className="w-24 px-2 py-1 rounded-lg bg-neutral-50 dark:bg-neutral-800 border border-amber-400 text-xs font-mono font-bold text-right text-neutral-900 dark:text-neutral-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingCostId === p.id}
+                            onClick={async () => {
+                              setSavingCostId(p.id);
+                              setInventoryNotice(null);
+                              try {
+                                const parsed = editingCostValue.trim() ? parseThousands(editingCostValue) : undefined;
+                                await updateProduct(p.id, { cost_price: parsed });
+                                setEditingCostProductId(null);
+                              } catch (err) {
+                                setInventoryNotice(err instanceof Error ? err.message : "Không thể cập nhật giá vốn.");
+                              } finally {
+                                setSavingCostId(null);
+                              }
+                            }}
+                            className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                            title="Lưu giá vốn"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCostProductId(null)}
+                            className="p-1 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
+                            title="Hủy"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCostProductId(p.id);
+                            setEditingCostValue(p.cost_price !== undefined ? formatThousands(p.cost_price) : "");
+                          }}
+                          className={`text-left font-bold cursor-pointer hover:underline ${
+                            p.cost_price !== undefined
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-neutral-400 italic text-[11px]"
+                          }`}
+                          title="Bấm để nhập / sửa giá vốn"
+                        >
+                          {p.cost_price !== undefined ? formatVND(p.cost_price) : "+ Nhập giá vốn"}
+                        </button>
+                      )}
+                    </td>
                     <td className="py-3.5 px-4 font-black text-sm text-neutral-800 dark:text-neutral-200">
                       {p.inventory_tracking === false ? "∞ Manual" : `${p.available_quantity ?? 0} ${p.unit || "cái"}`}
                     </td>
@@ -314,7 +400,11 @@ export default function InventoryPage() {
                         {/* Quick Restock Action for inventory-tracked products */}
                         {p.inventory_tracking !== false && (
                           <button
-                            onClick={() => setRestockModalProduct({ id: p.id, name: p.name })}
+                            onClick={() => {
+                              setRestockModalProduct(p);
+                              setRestockVariantId(p.variants?.[0]?.id);
+                              setRestockCostInput(p.cost_price !== undefined ? formatThousands(p.cost_price) : "");
+                            }}
                             className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 font-bold text-[11px] border border-emerald-200 dark:border-emerald-800 transition-all flex items-center gap-1 cursor-pointer"
                             title="Nhập thêm hàng vào kho"
                           >
@@ -334,8 +424,8 @@ export default function InventoryPage() {
                             }
                             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
                               p.availability_status === "OUT_OF_STOCK"
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : "bg-red-50 text-red-700 border-red-200"
+                                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                                : "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800"
                             }`}
                           >
                             {p.availability_status === "OUT_OF_STOCK" ? "Đánh dấu còn hàng" : "Đánh dấu hết hàng"}
@@ -343,15 +433,20 @@ export default function InventoryPage() {
                         )}
 
                         {/* Status Switcher Dropdown */}
-                        <select
+                        <DarkSelect
                           value={p.product_status || "ACTIVE"}
-                          onChange={(e) => updateProductStatus(p.id, e.target.value as ProductStatus)}
-                          className="px-2 py-1.5 rounded-lg bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 text-[11px] font-medium cursor-pointer"
-                        >
-                          <option value="ACTIVE">Kinh doanh (ACTIVE)</option>
-                          <option value="HIDDEN">Tạm ẩn (HIDDEN)</option>
-                          <option value="DISCONTINUED">Ngừng kinh doanh (DISCONTINUED)</option>
-                        </select>
+                          className="w-36"
+                          options={[
+                            { value: "ACTIVE", label: "Đang kinh doanh" },
+                            { value: "HIDDEN", label: "Tạm ẩn" },
+                            { value: "DISCONTINUED", label: "Ngừng kinh doanh" },
+                          ]}
+                          onChange={(val) =>
+                            void updateProductStatus(p.id, val as ProductStatus).catch((err) =>
+                              setInventoryNotice(err instanceof Error ? err.message : "Không thể cập nhật trạng thái sản phẩm.")
+                            )
+                          }
+                        />
 
                         <button
                           type="button"
@@ -442,7 +537,7 @@ export default function InventoryPage() {
                 <th className="py-3.5 px-4">Sản Phẩm</th>
                 <th className="py-3.5 px-4">Loại Biến Động</th>
                 <th className="py-3.5 px-4">Số Lượng</th>
-                <th className="py-3.5 px-4">Trước → Sau</th>
+                <th className="py-3.5 px-4">Khả dụng trước → sau</th>
                 <th className="py-3.5 px-4">Ghi Chú Lý Do</th>
               </tr>
             </thead>
@@ -458,7 +553,7 @@ export default function InventoryPage() {
                     {mov.quantity > 0 ? `+${mov.quantity}` : mov.quantity}
                   </td>
                   <td className="py-3.5 px-4 text-neutral-600 dark:text-neutral-400">
-                    {mov.before_qty} → {mov.after_qty}
+                    {mov.before_qty ?? "—"} → {mov.after_qty ?? "—"}
                   </td>
                   <td className="py-3.5 px-4 text-neutral-600 dark:text-neutral-400">
                     {mov.note || "Giao dịch hệ thống"}
@@ -494,6 +589,14 @@ export default function InventoryPage() {
             </p>
 
             <div className="space-y-2">
+              {!!restockModalProduct.variants?.length && <div>
+                <label className="mb-1 block text-xs font-bold text-neutral-700 dark:text-neutral-300">Biến thể cần nhập kho</label>
+                <DarkSelect
+                  value={restockVariantId || ""}
+                  options={restockModalProduct.variants.map((variant) => ({ value: variant.id, label: variant.name }))}
+                  onChange={(val) => setRestockVariantId(val)}
+                />
+              </div>}
               <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300">
                 Số lượng nhập thêm:
               </label>
@@ -516,6 +619,25 @@ export default function InventoryPage() {
                   </button>
                 ))}
               </div>
+
+              <div className="pt-2 space-y-1">
+                <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 block">
+                  Giá vốn / đơn vị (tùy chọn — để tính Lãi gộp):
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="VD: 500.000"
+                    value={restockCostInput}
+                    onChange={(e) => setRestockCostInput(formatThousands(e.target.value))}
+                    className="w-full px-4 py-2.5 pr-8 rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 font-mono font-bold text-right text-neutral-900 dark:text-neutral-100"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-neutral-400 font-bold pointer-events-none">
+                    đ
+                  </span>
+                </div>
+              </div>
             </div>
 
             <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-300 leading-relaxed">
@@ -532,10 +654,28 @@ export default function InventoryPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  restockProduct(restockModalProduct.id, restockQty);
-                  setRestockModalProduct(null);
+                onClick={async () => {
+                  try {
+                    await restockProduct(restockModalProduct.id, restockQty, restockVariantId);
+                    if (restockCostInput.trim()) {
+                      const nextCost = parseThousands(restockCostInput);
+                      if (nextCost !== restockModalProduct.cost_price) {
+                        await updateProduct(restockModalProduct.id, { cost_price: nextCost });
+                      }
+                    }
+                    setRestockModalProduct(null);
+                    setRestockVariantId(undefined);
+                    setRestockCostInput("");
+                  } catch (error) {
+                    const msg = error instanceof Error ? error.message : "";
+                    setInventoryNotice(
+                      msg === "AUTH_SESSION_REQUIRED" || msg === "LOCAL_SELLER_SESSION_REQUIRED"
+                        ? "Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại."
+                        : msg || "Nhập kho chưa được xác nhận; thử lại cùng số lượng."
+                    );
+                  }
                 }}
+                disabled={!!restockModalProduct.variants?.length && !restockVariantId}
                 className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-600/30 flex items-center gap-1.5"
               >
                 <Check className="w-4 h-4" />

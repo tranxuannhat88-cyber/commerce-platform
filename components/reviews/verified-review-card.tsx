@@ -188,7 +188,7 @@ export function VerifiedReviewCard({
             value={responseComment}
             onChange={(e) => setResponseComment(e.target.value)}
             placeholder="Nhập phản hồi chính thức cho khách hàng..."
-            className="w-full p-2.5 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+            className="w-full p-2.5 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 resize-none"
           />
           <div className="flex items-center justify-end gap-2">
             <button

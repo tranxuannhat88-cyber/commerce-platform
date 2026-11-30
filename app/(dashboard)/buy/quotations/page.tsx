@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Inbox,
@@ -25,6 +25,19 @@ export default function BuyerQuotationsPage() {
   const { quotations, requests, acceptQuotation, markQuotationViewed } = useCommerceStore();
   const [selectedRequestId, setSelectedRequestId] = useState<string>("ALL");
   const [activeQuote, setActiveQuote] = useState<Quotation | null>(null);
+  const [pendingAcceptQuoteIds, setPendingAcceptQuoteIds] = useState<Record<string, boolean>>({});
+  const [actionNotice, setActionNotice] = useState<{ type: "error" | "info"; text: string } | null>(null);
+
+  useEffect(() => {
+    const pending: Record<string, boolean> = {};
+    for (const quote of quotations) {
+      try {
+        const raw = localStorage.getItem(`hinex.local.pending.rfq-accept.${quote.id}`);
+        if (raw && JSON.parse(raw)?.state === "PENDING") pending[quote.id] = true;
+      } catch { /* Corrupt operation records stay blocked by the command helper. */ }
+    }
+    setPendingAcceptQuoteIds(pending);
+  }, [quotations]);
 
   const filteredQuotes = quotations.filter((q) => {
     return selectedRequestId === "ALL" || q.request_id === selectedRequestId;
@@ -37,15 +50,26 @@ export default function BuyerQuotationsPage() {
     }
   };
 
-  const handleAcceptQuote = (quoteId: string) => {
-    acceptQuotation(quoteId);
-    confetti({
-      particleCount: 120,
-      spread: 80,
-      origin: { y: 0.6 },
-    });
-    // update local active quote view
-    setActiveQuote((prev) => (prev ? { ...prev, status: "ACCEPTED" } : null));
+  const handleAcceptQuote = async (quoteId: string) => {
+    setActionNotice(null);
+    try {
+      const outcome = await acceptQuotation(quoteId);
+      setPendingAcceptQuoteIds((previous) => ({ ...previous, [quoteId]: false }));
+      if (outcome.recovered) {
+        setActionNotice({
+          type: "info",
+          text: `Đã xác minh yêu cầu chấp nhận trước và đọc lại đơn ${outcome.order.order_number}. Thao tác mới chưa được gửi.`,
+        });
+      } else {
+        confetti({ particleCount: 120, spread: 80, origin: { y: 0.6 } });
+      }
+      setActiveQuote((prev) => (prev ? { ...prev, status: "ACCEPTED" } : null));
+    } catch (error) {
+      setActionNotice({
+        type: "error",
+        text: `Không thể chấp nhận báo giá trên máy chủ: ${error instanceof Error ? error.message : "lỗi chưa xác định"}`,
+      });
+    }
   };
 
   const getStatusBadge = (status: QuotationStatus) => {
@@ -68,14 +92,29 @@ export default function BuyerQuotationsPage() {
       {/* Title */}
       <div>
         <h2 className="text-xl md:text-2xl font-black text-neutral-900 dark:text-neutral-100">
-          So Sánh & Chấp Nhận Báo Giá (Quotations)
+          So Sánh & Chấp Nhận Báo Giá
         </h2>
-        <p className="text-xs text-neutral-500 mt-0.5">
+        <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
           Xem danh sách các bảng chào giá từ các nhà cung cấp / xưởng và chốt nhà thầu phù hợp nhất
         </p>
       </div>
 
       {/* Filter by Request */}
+      {actionNotice && (
+        <div
+          role="alert"
+          className={`p-3.5 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+            actionNotice.type === "error"
+              ? "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300"
+              : "bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300"
+          }`}
+        >
+          <span>{actionNotice.text}</span>
+          <button type="button" onClick={() => setActionNotice(null)} className="text-xs opacity-70 hover:opacity-100 cursor-pointer">
+            ✕
+          </button>
+        </div>
+      )}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         <span className="text-xs font-bold text-neutral-500 shrink-0">Lọc theo Yêu cầu:</span>
         <button
@@ -145,10 +184,10 @@ export default function BuyerQuotationsPage() {
                     <td className="py-3.5 px-4">
                       <div className="font-bold text-neutral-900 dark:text-neutral-100 flex items-center gap-1.5">
                         <Building className="w-3.5 h-3.5 text-blue-600" />
-                        <span>{quote.guest_company_name || quote.guest_seller_name || "Nhà Cung Cấp 2K"}</span>
+                        <span>{quote.guest_company_name || quote.guest_seller_name || "Chưa cập nhật tên NCC"}</span>
                       </div>
                       <div className="text-[11px] text-neutral-500">
-                        SĐT: {quote.guest_phone || "0988.123.456"}
+                        SĐT: {quote.guest_phone || "Chưa cập nhật"}
                       </div>
                     </td>
 
@@ -182,6 +221,14 @@ export default function BuyerQuotationsPage() {
                           Chấp nhận
                         </button>
                       )}
+                      {quote.status === "ACCEPTED" && pendingAcceptQuoteIds[quote.id] && (
+                        <button
+                          onClick={() => handleAcceptQuote(quote.id)}
+                          className="px-3 py-1 text-xs font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white shadow-xs cursor-pointer"
+                        >
+                          Khôi phục chấp nhận đang chờ
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -204,7 +251,7 @@ export default function BuyerQuotationsPage() {
                   {getStatusBadge(activeQuote.status)}
                 </div>
                 <p className="text-xs text-neutral-500 mt-0.5">
-                  Đơn vị báo giá: {activeQuote.guest_company_name || activeQuote.guest_seller_name || "Nhà Cung Cấp 2K"}
+                  Đơn vị báo giá: {activeQuote.guest_company_name || activeQuote.guest_seller_name || "Chưa cập nhật tên NCC"}
                 </p>
               </div>
               <button

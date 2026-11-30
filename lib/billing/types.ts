@@ -112,6 +112,7 @@ export interface SubscriptionItem {
   total_amount: number;
   effective_from: string;
   effective_to?: string;
+  auto_renew?: boolean;
 }
 
 export interface Subscription {

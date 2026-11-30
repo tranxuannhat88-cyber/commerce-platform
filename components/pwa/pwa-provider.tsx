@@ -104,6 +104,22 @@ export function PWAProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
 
+    if (process.env.NODE_ENV !== "production") {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+      if ("caches" in window) {
+        caches
+          .keys()
+          .then((names) =>
+            Promise.all(names.filter((n) => n.startsWith("commerce-pwa-")).map((n) => caches.delete(n)))
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
     navigator.serviceWorker
       .register("/sw.js")
       .then((reg) => {

@@ -127,7 +127,7 @@ export function ReviewReportModal({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="Cung cấp thêm chi tiết để giúp kiểm duyệt viên xử lý nhanh hơn..."
-                  className="w-full p-2.5 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-red-500"
+                  className="w-full p-2.5 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-red-500 resize-none"
                 />
               </div>
 

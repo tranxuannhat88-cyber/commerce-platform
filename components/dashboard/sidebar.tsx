@@ -22,6 +22,7 @@ import {
   CreditCard,
   Eye,
   Sliders,
+  Compass,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
 import { ContextSwitcher } from "./context-switcher";
@@ -64,6 +65,8 @@ export function DashboardSidebar() {
     {
       title: "MUA HÀNG (DEMAND / RFQ)",
       items: [
+        { href: "/buy/stores", label: "Cửa hàng", icon: Compass },
+        { href: "/my-orders", label: "Đơn hàng của tôi", icon: Package },
         { href: "/buy/requests", label: "Yêu cầu mua (RFQ)", icon: FileQuestion },
         { href: "/buy/quotations", label: "Báo giá nhận được", icon: Inbox },
       ],
@@ -200,6 +203,8 @@ export function MobileDashboardDrawer({
     {
       title: "MUA HÀNG (DEMAND / RFQ)",
       items: [
+        { href: "/buy/stores", label: "Cửa hàng", icon: Compass },
+        { href: "/my-orders", label: "Đơn hàng của tôi", icon: Package },
         { href: "/buy/requests", label: "Yêu cầu mua (RFQ)", icon: FileQuestion },
         { href: "/buy/quotations", label: "Báo giá nhận được", icon: Inbox },
       ],

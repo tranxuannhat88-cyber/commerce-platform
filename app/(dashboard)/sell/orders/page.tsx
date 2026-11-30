@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { DarkSelect } from "@/components/shared/dark-select";
+
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import {
   ShoppingBag,
@@ -29,13 +31,15 @@ import { Order, OrderStatus } from "@/types";
 import { QRModal } from "@/components/shared/qr-modal";
 import { ReviewModal } from "@/components/reviews/review-modal";
 import confetti from "canvas-confetti";
+import { shouldApplyServerSnapshot } from "@/lib/client/server-revision";
 
 export default function SalesOrdersPage() {
-  const { orders, updateOrderStatus, confirmPayment, updateOrderShippingQuote, reviews } = useCommerceStore();
+  const { orders, paymentAccounts, updateOrderStatus, confirmPayment, updateOrderShippingQuote, reviews } = useCommerceStore();
   const [activeStatus, setActiveStatus] = useState<"ALL" | OrderStatus>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [simulatingPaymentId, setSimulatingPaymentId] = useState<string | null>(null);
+  const [transitioningOrderId, setTransitioningOrderId] = useState<string | null>(null);
   const [showQRModal, setShowQRModal] = useState<string | null>(null);
   const [showReviewModal, setShowReviewModal] = useState(false);
   
@@ -43,17 +47,45 @@ export default function SalesOrdersPage() {
   const [quoteFeeInput, setQuoteFeeInput] = useState<number>(0);
   const [quoteNotesInput, setQuoteNotesInput] = useState<string>("");
   const [quoteSuccessMsg, setQuoteSuccessMsg] = useState(false);
+  const [quoteErrorMsg, setQuoteErrorMsg] = useState<string | null>(null);
+  const [quotingOrder, setQuotingOrder] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [repAccountId, setRepAccountId] = useState<string>("");
+  const [repReason, setRepReason] = useState<string>("");
+  const [issuingReplacement, setIssuingReplacement] = useState(false);
+  const [repSuccessMsg, setRepSuccessMsg] = useState<string | null>(null);
+  const [repErrorMsg, setRepErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/sync/orders")
-      .then((res) => (res.ok ? res.json() : null))
+    fetch("/api/sync/orders", { cache: "no-store" })
+      .then(async (res) => { if (res.status === 401 || res.status === 403) { setSessionError("Chưa mở phiên người bán local. Hãy mở phiên Seller tại /local-qa để đồng bộ và xác nhận đơn hàng."); return null; } setSessionError(null); return res.ok ? res.json() : null; })
       .then((data) => {
-        if (data?.success && data?.orders?.length > 0) {
+        if (data?.success && Array.isArray(data.orders) && shouldApplyServerSnapshot(localStorage, data.revision)) {
+          try {
+            localStorage.setItem("commerce_orders", JSON.stringify(data.orders));
+          } catch {
+            // ignore storage errors
+          }
           window.dispatchEvent(new CustomEvent("commerce_storage_update", { detail: { key: "commerce_orders" } }));
         }
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!selectedOrder) return;
+    const latest = orders.find((o) => o.id === selectedOrder.id);
+    if (
+      latest &&
+      (latest.version !== selectedOrder.version ||
+        latest.updated_at !== selectedOrder.updated_at ||
+        latest.order_status !== selectedOrder.order_status ||
+        latest.payment_status !== selectedOrder.payment_status ||
+        latest.payment?.payment_status !== selectedOrder.payment?.payment_status)
+    ) {
+      setSelectedOrder(latest);
+    }
+  }, [orders, selectedOrder]);
 
   const filteredOrders = orders.filter((o) => {
     const matchStatus = activeStatus === "ALL" || o.order_status === activeStatus;
@@ -64,32 +96,80 @@ export default function SalesOrdersPage() {
     return matchStatus && matchSearch;
   });
 
-  const handleSimulateWebhook = (orderId: string) => {
-    setSimulatingPaymentId(orderId);
-    setTimeout(() => {
-      confirmPayment(orderId);
-      setSimulatingPaymentId(null);
-      confetti({
-        particleCount: 80,
-        spread: 60,
-        origin: { y: 0.7 },
-      });
-      // update selected order view
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder((prev) =>
-          prev
-            ? {
-                ...prev,
-                order_status: "CONFIRMED",
-                payment: prev.payment ? { ...prev.payment, payment_status: "PAID" } : undefined,
-              }
-            : null
-        );
-      }
-    }, 700);
+  const activeIdempotencyKeysRef = useRef<Record<string, string>>({});
+
+  const handleOrderTransition = async (orderId: string, target: OrderStatus) => {
+    if (transitioningOrderId === orderId) return;
+    setTransitioningOrderId(orderId);
+    try {
+      const updated = await updateOrderStatus(orderId, target);
+      setSelectedOrder(updated);
+      if (target === "COMPLETED") confetti({ particleCount: 70, origin: { y: 0.6 } });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "ORDER_TRANSITION_FAILED";
+      alert(
+        message === "AUTH_SESSION_REQUIRED"
+          ? "Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại."
+          : message === "LOCAL_SELLER_SESSION_REQUIRED"
+            ? "Mở phiên seller tại /local-qa rồi thử lại."
+            : message
+      );
+    } finally { setTransitioningOrderId(null); }
   };
 
-  const getStatusBadge = (status: OrderStatus) => {
+  const handleSimulateWebhook = async (orderId: string) => {
+    if (simulatingPaymentId === orderId) return;
+    setSimulatingPaymentId(orderId);
+
+    if (!activeIdempotencyKeysRef.current[orderId]) {
+      activeIdempotencyKeysRef.current[orderId] = `IDEM-SIM-${orderId}-${Date.now()}`;
+    }
+    const currentKey = activeIdempotencyKeysRef.current[orderId];
+
+    try {
+      const res = await confirmPayment(orderId, currentKey, true);
+      if (res && res.success) {
+        delete activeIdempotencyKeysRef.current[orderId];
+        confetti({
+          particleCount: 80,
+          spread: 60,
+          origin: { y: 0.7 },
+        });
+        if (selectedOrder && selectedOrder.id === orderId) {
+          setSelectedOrder((prev) =>
+            res.order
+              ? res.order
+              : prev
+                ? {
+                    ...prev,
+                    payment_status: "PAID",
+                    payment: prev.payment ? { ...prev.payment, payment_status: "PAID" } : undefined,
+                  }
+                : null
+          );
+        }
+      } else {
+        alert(res?.error || "Lỗi xử lý thanh toán trên máy chủ");
+      }
+    } catch (err: any) {
+      alert("Lỗi kết nối máy chủ: " + (err?.message || "Không xác định"));
+    } finally {
+      setSimulatingPaymentId(null);
+    }
+  };
+
+  const ORDER_STATUS_TAB_LABELS: Record<"ALL" | OrderStatus, string> = {
+    ALL: `Tất cả (${orders.length})`,
+    NEW: "Mới tạo",
+    CONFIRMED: "Đã xác nhận",
+    PREPARING: "Đang chuẩn bị",
+    DELIVERING: "Đang giao",
+    COMPLETED: "Hoàn tất",
+    CANCELLED: "Đã hủy",
+  };
+
+  const getStatusBadge = (status: OrderStatus, order?: Order) => {
+    const sellerDeliveredAt = (order?.metadata as Record<string, any> | undefined)?.delivery_confirmation?.seller_delivered_at;
     switch (status) {
       case "NEW":
         return <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">Mới tạo</span>;
@@ -98,6 +178,9 @@ export default function SalesOrdersPage() {
       case "PREPARING":
         return <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300">Đang chuẩn bị</span>;
       case "DELIVERING":
+        if (sellerDeliveredAt) {
+          return <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 border border-teal-300 dark:border-teal-800 whitespace-nowrap">Đã báo giao • Chờ khách</span>;
+        }
         return <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">Đang giao</span>;
       case "COMPLETED":
         return <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 text-white">Hoàn tất</span>;
@@ -106,12 +189,24 @@ export default function SalesOrdersPage() {
     }
   };
 
+  const isBuyerClaimedTransfer = (order: Order) =>
+    order.payment_claim?.status === "CLAIMED" ||
+    (order.metadata as Record<string, any> | undefined)?.payment_claim?.status === "CLAIMED";
+
   const getPaymentBadge = (order: Order) => {
     const method = order.payment_snapshot?.method_type || order.payment?.payment_method || "VIETQR";
     const status = order.payment?.payment_status;
 
     if (status === "PAID") {
       return <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500 text-white">✓ Đã thanh toán</span>;
+    }
+
+    if (isBuyerClaimedTransfer(order)) {
+      return (
+        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700/80">
+          Khách báo đã CK
+        </span>
+      );
     }
 
     switch (method) {
@@ -148,6 +243,15 @@ export default function SalesOrdersPage() {
         </p>
       </div>
 
+      {sessionError && (
+        <div role="alert" className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <span>{sessionError}</span>
+          <Link href="/login?next=/sell/orders" className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs">
+            Đăng nhập lại
+          </Link>
+        </div>
+      )}
+
       {/* Filter Tabs & Search */}
       <div className="flex flex-col md:flex-row items-center justify-between gap-3">
         <div className="flex items-center gap-1 overflow-x-auto w-full md:w-auto p-1 bg-neutral-200/60 dark:bg-neutral-800 rounded-xl">
@@ -161,7 +265,7 @@ export default function SalesOrdersPage() {
                   : "text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
               }`}
             >
-              {st === "ALL" ? `Tất cả (${orders.length})` : st}
+              {ORDER_STATUS_TAB_LABELS[st]}
             </button>
           ))}
         </div>
@@ -203,7 +307,7 @@ export default function SalesOrdersPage() {
                 filteredOrders.map((order) => (
                   <tr
                     key={order.id}
-                    onClick={() => setSelectedOrder(order)}
+                    onClick={() => { setSelectedOrder(order); setQuoteFeeInput(order.shipping_fee ?? 0); setQuoteNotesInput(order.shipping_snapshot?.quote_notes || ""); setQuoteSuccessMsg(false); setQuoteErrorMsg(null); }}
                     className="hover:bg-[#E6F7F4]/50 dark:hover:bg-teal-950/20 cursor-pointer transition-all group"
                   >
                     <td className="py-3.5 px-4">
@@ -240,7 +344,13 @@ export default function SalesOrdersPage() {
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-2">
                         {getPaymentBadge(order)}
-                        {order.payment?.payment_status === "UNPAID" && (
+                        {order.order_status !== "CANCELLED" &&
+                          order.payment?.payment_status !== "PAID" &&
+                          order.payment_status !== "PAID" &&
+                          order.shipping_status !== "QUOTING" &&
+                          ["UNPAID", "COD_PENDING"].includes(order.payment?.payment_status || order.payment_status || "UNPAID") &&
+                          (!["VIETQR", "BANK_TRANSFER", "DEPOSIT"].includes(order.payment_snapshot?.method_type || order.payment?.payment_method || "VIETQR") ||
+                            isBuyerClaimedTransfer(order)) && (
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -248,17 +358,27 @@ export default function SalesOrdersPage() {
                             }}
                             disabled={simulatingPaymentId === order.id}
                             className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-md transition-colors cursor-pointer"
-                            title="Giả lập nhận Webhook thanh toán VietQR"
+                            title={
+                              (order.payment_snapshot?.method_type || order.payment?.payment_method) === "COD"
+                                ? "Ghi nhận đã thu tiền COD"
+                                : "Xác nhận đã nhận tiền chuyển khoản từ khách"
+                            }
                           >
-                            <Zap className="w-2.5 h-2.5" />
-                            <span>{simulatingPaymentId === order.id ? "..." : "Test Pay"}</span>
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            <span>
+                              {simulatingPaymentId === order.id
+                                ? "..."
+                                : (order.payment_snapshot?.method_type || order.payment?.payment_method) === "COD"
+                                  ? "Thu COD"
+                                  : "Xác nhận đã nhận"}
+                            </span>
                           </button>
                         )}
                       </div>
                     </td>
 
                     <td className="py-3.5 px-4">
-                      {getStatusBadge(order.order_status)}
+                      {getStatusBadge(order.order_status, order)}
                     </td>
                   </tr>
                 ))
@@ -278,7 +398,7 @@ export default function SalesOrdersPage() {
                   <h3 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
                     Đơn hàng {selectedOrder.order_number}
                   </h3>
-                  {getStatusBadge(selectedOrder.order_status)}
+                  {getStatusBadge(selectedOrder.order_status, selectedOrder)}
                   <Link
                     href={`/transaction/${selectedOrder.id}/verify`}
                     target="_blank"
@@ -405,12 +525,12 @@ export default function SalesOrdersPage() {
 
             {/* PAYMENT & FULFILLMENT SNAPSHOT CARD */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* Payment Snapshot */}
+              {/* Payment Snapshot (Bất biến) */}
               <div className="p-3.5 rounded-2xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/50 space-y-2 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-blue-950 dark:text-blue-200 flex items-center gap-1.5">
                     <CreditCard className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Điều Kiện Thanh Toán (Snapshot)</span>
+                    <span>Điều Kiện Thanh Toán (Snapshot gốc)</span>
                   </span>
                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300">
                     {selectedOrder.payment_snapshot?.method_type || selectedOrder.payment?.payment_method || "VIETQR"}
@@ -434,8 +554,18 @@ export default function SalesOrdersPage() {
                   )}
                   {selectedOrder.payment_snapshot?.bank_account_snapshot && (
                     <p className="text-neutral-500">
-                      Tài khoản nhận: {selectedOrder.payment_snapshot.bank_account_snapshot.bank_short_name} - {selectedOrder.payment_snapshot.bank_account_snapshot.account_number} ({selectedOrder.payment_snapshot.bank_account_snapshot.account_name})
+                      TK gốc: {selectedOrder.payment_snapshot.bank_account_snapshot.bank_short_name} - {selectedOrder.payment_snapshot.bank_account_snapshot.account_number} ({selectedOrder.payment_snapshot.bank_account_snapshot.account_name})
                     </p>
+                  )}
+                  {selectedOrder.payment?.payment_status !== "PAID" &&
+                    selectedOrder.payment_status !== "PAID" &&
+                    (selectedOrder.payment_claim?.status === "CLAIMED" || selectedOrder.metadata?.payment_claim_status === "CLAIMED") && (
+                    <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 font-semibold">
+                      Khách báo đã chuyển khoản
+                      {selectedOrder.payment_claim?.claimed_at ? ` lúc ${formatDateTime(selectedOrder.payment_claim.claimed_at)}` : ""}
+                      {selectedOrder.payment_claim?.note ? ` (${selectedOrder.payment_claim.note})` : ""}
+                      . Vui lòng kiểm tra biến động số dư trước khi xác nhận đã thu tiền.
+                    </div>
                   )}
                 </div>
               </div>
@@ -471,83 +601,193 @@ export default function SalesOrdersPage() {
             </div>
 
             {/* SELLER SHIPPING QUOTE INPUT (For Quote Later Orders) */}
-            {(selectedOrder.shipping_status === "QUOTING" || selectedOrder.shipping_snapshot?.method_type === "QUOTE_LATER") && (
-              <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
-                    <Truck className="w-4 h-4 text-amber-600" />
-                    <span>Xác Nhận Cước Vận Chuyển Cho Đơn Hàng (Báo Phí Sau)</span>
-                  </h4>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                    selectedOrder.shipping_status === "QUOTED"
-                      ? "bg-emerald-100 text-emerald-800"
-                      : "bg-amber-100 text-amber-800"
-                  }`}>
-                    {selectedOrder.shipping_status === "QUOTED" ? "✓ Đã báo phí" : "⏳ Chờ báo giá"}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                      Cước vận chuyển thực tế (đ) *
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={10000}
-                      value={quoteFeeInput || ""}
-                      onChange={(e) => setQuoteFeeInput(Number(e.target.value))}
-                      className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-bold"
-                    />
+            {(selectedOrder.shipping_status === "QUOTING" || selectedOrder.shipping_snapshot?.method_type === "QUOTE_LATER" || selectedOrder.fulfillment_snapshot?.method_type === "SHIPPING_QUOTE_LATER") && (() => {
+              const isQuoteLocked =
+                selectedOrder.payment_status === "PAID" ||
+                selectedOrder.payment?.payment_status === "PAID" ||
+                ["DELIVERING", "COMPLETED", "CANCELLED"].includes(selectedOrder.order_status);
+              return (
+                <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
+                      <Truck className="w-4 h-4 text-amber-600" />
+                      <span>Xác Nhận Cước Vận Chuyển Cho Đơn Hàng (Báo Phí Sau)</span>
+                    </h4>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      selectedOrder.shipping_status === "QUOTED"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-amber-100 text-amber-800"
+                    }`}>
+                      {selectedOrder.shipping_status === "QUOTED" ? "✓ Đã báo phí" : "⏳ Chờ báo giá"}
+                    </span>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                      Ghi chú cước xe tải / quy cách giao
-                    </label>
-                    <input
-                      type="text"
-                      value={quoteNotesInput}
-                      onChange={(e) => setQuoteNotesInput(e.target.value)}
-                      className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
-                    />
-                  </div>
-                </div>
+                  {isQuoteLocked ? (
+                    <p className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
+                      Cước vận chuyển đã khóa ({selectedOrder.shipping_fee.toLocaleString("vi-VN")}đ) vì đơn đã thanh toán hoặc đang giao / hoàn tất / đã hủy.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                            Cước vận chuyển thực tế (đ) *
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={Number.isFinite(quoteFeeInput) ? quoteFeeInput : 0}
+                            onChange={(e) => setQuoteFeeInput(Math.max(0, Math.trunc(Number(e.target.value) || 0)))}
+                            className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-bold"
+                          />
+                        </div>
 
-                {quoteSuccessMsg && (
-                  <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                    ✓ Đã cập nhật cước vận chuyển và gửi thông báo tới khách hàng thành công!
-                  </p>
-                )}
+                        <div>
+                          <label className="block text-[11px] font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                            Ghi chú cước xe tải / quy cách giao
+                          </label>
+                          <input
+                            type="text"
+                            value={quoteNotesInput}
+                            onChange={(e) => setQuoteNotesInput(e.target.value)}
+                            className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+                          />
+                        </div>
+                      </div>
 
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (quoteFeeInput < 0) return;
-                      updateOrderShippingQuote(selectedOrder.id, quoteFeeInput, quoteNotesInput);
-                      setQuoteSuccessMsg(true);
-                      setTimeout(() => setQuoteSuccessMsg(false), 2500);
-                      setSelectedOrder((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              shipping_fee: quoteFeeInput,
-                              total_amount: prev.subtotal - prev.discount_amount + quoteFeeInput,
-                              shipping_status: "QUOTED",
+                      {quoteSuccessMsg && (
+                        <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                          ✓ Đã cập nhật cước vận chuyển và gửi thông báo tới khách hàng thành công!
+                        </p>
+                      )}
+                      {quoteErrorMsg && (
+                        <p className="text-[11px] font-bold text-red-600 dark:text-red-400">
+                          {quoteErrorMsg}
+                        </p>
+                      )}
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={quotingOrder}
+                          onClick={async () => {
+                            if (!Number.isSafeInteger(quoteFeeInput) || quoteFeeInput < 0) {
+                              setQuoteErrorMsg("Cước vận chuyển phải là số nguyên >= 0đ.");
+                              return;
                             }
-                          : null
-                      );
-                    }}
-                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5" />
-                    <span>Lưu & Báo Phí Vận Chuyển Cho Khách</span>
-                  </button>
+                            setQuoteErrorMsg(null);
+                            setQuotingOrder(true);
+                            try {
+                              const updated = await updateOrderShippingQuote(selectedOrder.id, quoteFeeInput, quoteNotesInput);
+                              setSelectedOrder(updated);
+                              setQuoteSuccessMsg(true);
+                              setTimeout(() => setQuoteSuccessMsg(false), 2500);
+                            } catch (err) {
+                              setQuoteErrorMsg(err instanceof Error ? err.message : "Không thể lưu báo phí vận chuyển.");
+                            } finally {
+                              setQuotingOrder(false);
+                            }
+                          }}
+                          className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5" />
+                          <span>{quotingOrder ? "Đang lưu..." : "Lưu & Báo Phí Vận Chuyển Cho Khách"}</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
+
+            {/* REPLACEMENT PAYMENT INSTRUCTION (QD-08) */}
+            {selectedOrder.payment?.payment_status !== "PAID" &&
+              selectedOrder.payment_status !== "PAID" &&
+              selectedOrder.order_status !== "CANCELLED" && (() => {
+                const activeRep = selectedOrder.metadata?.active_payment_instruction as
+                  | { bank_name?: string; account_number?: string; account_holder?: string; reason?: string; created_at?: string }
+                  | undefined;
+                const activePayAccounts = (paymentAccounts || []).filter((a) => a.verification_status !== "SUSPENDED");
+                return (
+                  <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/40 border border-neutral-200 dark:border-neutral-700 space-y-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <h4 className="font-bold text-neutral-900 dark:text-neutral-100">
+                        Hướng Dẫn Thanh Toán Thay Thế (QD-08)
+                      </h4>
+                      {activeRep?.account_number && (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                          Đang dùng hướng dẫn thay thế
+                        </span>
+                      )}
+                    </div>
+                    {activeRep?.account_number && (
+                      <p className="text-[11px] text-neutral-600 dark:text-neutral-300">
+                        TK thay thế hiện tại: <strong>{activeRep.bank_name}</strong> - <span className="font-mono">{activeRep.account_number}</span> ({activeRep.account_holder}) • Lý do: {activeRep.reason}
+                      </p>
+                    )}
+                    {activePayAccounts.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <DarkSelect
+                          value={repAccountId}
+                          options={[
+                            { value: "", label: "-- Chọn tài khoản nhận thay thế --" },
+                            ...activePayAccounts.map((acc) => ({
+                              value: acc.id,
+                              label: `${acc.bank_short_name} - ${acc.account_number} (${acc.account_name})`,
+                            })),
+                          ]}
+                          onChange={(val) => setRepAccountId(val)}
+                        />
+                        <input
+                          type="text"
+                          value={repReason}
+                          onChange={(e) => setRepReason(e.target.value)}
+                          placeholder="Lý do đổi TK nhận (VD: TK cũ bảo trì)"
+                          className="px-3 py-2 rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-xs"
+                        />
+                      </div>
+                    )}
+                    {repErrorMsg && <p className="text-[11px] font-bold text-red-600">{repErrorMsg}</p>}
+                    {repSuccessMsg && <p className="text-[11px] font-bold text-emerald-600">{repSuccessMsg}</p>}
+                    {activePayAccounts.length > 0 && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={issuingReplacement || !repAccountId || repReason.trim().length < 3}
+                          onClick={async () => {
+                            setRepErrorMsg(null);
+                            setRepSuccessMsg(null);
+                            setIssuingReplacement(true);
+                            try {
+                              const res = await fetch(`/api/orders/${encodeURIComponent(selectedOrder.id)}/payment-instruction`, {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                credentials: "same-origin",
+                                body: JSON.stringify({ payment_account_id: repAccountId, reason: repReason }),
+                              });
+                              const json = await res.json().catch(() => null);
+                              if (!res.ok || !json?.success) {
+                                throw new Error(json?.error || "Không thể phát hành hướng dẫn thay thế.");
+                              }
+                              setSelectedOrder(json.order as Order);
+                              setRepReason("");
+                              setRepSuccessMsg("Đã phát hành hướng dẫn thanh toán thay thế (giữ nguyên Snapshot gốc).");
+                            } catch (err) {
+                              setRepErrorMsg(err instanceof Error ? err.message : "Lỗi kết nối máy chủ.");
+                            } finally {
+                              setIssuingReplacement(false);
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs cursor-pointer"
+                        >
+                          {issuingReplacement ? "Đang cập nhật..." : "Phát Hành Hướng Dẫn Thay Thế"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
             {/* Status Change Controls */}
             <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/40 border border-neutral-200 dark:border-neutral-700 space-y-3">
@@ -555,43 +795,126 @@ export default function SalesOrdersPage() {
                 Cập nhật trạng thái đơn:
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={() => {
-                    updateOrderStatus(selectedOrder.id, "PREPARING");
-                    setSelectedOrder((p) => (p ? { ...p, order_status: "PREPARING" } : null));
-                  }}
-                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-100 text-purple-800 hover:bg-purple-200"
-                >
-                  Đang chuẩn bị
-                </button>
-                <button
-                  onClick={() => {
-                    updateOrderStatus(selectedOrder.id, "DELIVERING");
-                    setSelectedOrder((p) => (p ? { ...p, order_status: "DELIVERING" } : null));
-                  }}
-                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-100 text-amber-800 hover:bg-amber-200"
-                >
-                  Đang giao hàng
-                </button>
-                <button
-                  onClick={() => {
-                    updateOrderStatus(selectedOrder.id, "COMPLETED");
-                    setSelectedOrder((p) => (p ? { ...p, order_status: "COMPLETED" } : null));
-                    confetti({ particleCount: 70, origin: { y: 0.6 } });
-                  }}
-                  className="px-4 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm"
-                >
-                  ✓ Hoàn tất đơn (Trừ kho)
-                </button>
-                <button
-                  onClick={() => {
-                    updateOrderStatus(selectedOrder.id, "CANCELLED");
-                    setSelectedOrder((p) => (p ? { ...p, order_status: "CANCELLED" } : null));
-                  }}
-                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-100 text-red-800 hover:bg-red-200"
-                >
-                  Hủy đơn (Trả kho)
-                </button>
+                {selectedOrder.order_status === "NEW" && (() => {
+                  const payMethod = selectedOrder.payment_snapshot?.method_type || selectedOrder.payment?.payment_method || "VIETQR";
+                  const isPaid = selectedOrder.payment?.payment_status === "PAID" || selectedOrder.payment_status === "PAID";
+                  const isPrepaidTransfer = ["VIETQR", "BANK_TRANSFER", "DEPOSIT"].includes(payMethod);
+                  if (selectedOrder.shipping_status === "QUOTING") {
+                    return (
+                      <span className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70">
+                        Chờ báo phí vận chuyển
+                      </span>
+                    );
+                  }
+                  if (isPrepaidTransfer && !isPaid) {
+                    if (isBuyerClaimedTransfer(selectedOrder)) {
+                      return null;
+                    }
+                    return (
+                      <span className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70">
+                        Chờ khách chuyển khoản
+                      </span>
+                    );
+                  }
+                  return (
+                    <button
+                      disabled={transitioningOrderId === selectedOrder.id}
+                      onClick={() => void handleOrderTransition(selectedOrder.id, "CONFIRMED")}
+                      className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-100 text-emerald-800 hover:bg-emerald-200 disabled:opacity-50 cursor-pointer"
+                    >
+                      Xác nhận đơn
+                    </button>
+                  );
+                })()}
+                {selectedOrder.order_status === "CONFIRMED" && <button disabled={transitioningOrderId === selectedOrder.id} onClick={() => void handleOrderTransition(selectedOrder.id, "PREPARING")} className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-100 text-purple-800 hover:bg-purple-200 disabled:opacity-50">Đang chuẩn bị</button>}
+                {selectedOrder.order_status === "PREPARING" && selectedOrder.fulfillment_snapshot?.method_type !== "STORE_PICKUP" && selectedOrder.has_physical_items && !["ON_SITE_SERVICE", "DIGITAL", "NO_DELIVERY"].includes(selectedOrder.fulfillment_snapshot?.method_type || "") && <button disabled={transitioningOrderId === selectedOrder.id} onClick={() => void handleOrderTransition(selectedOrder.id, "DELIVERING")} className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-100 text-amber-800 hover:bg-amber-200 disabled:opacity-50">Bàn giao cho đơn vị giao</button>}
+                {selectedOrder.order_status === "PREPARING" && (selectedOrder.fulfillment_snapshot?.method_type === "STORE_PICKUP" || !selectedOrder.has_physical_items || ["ON_SITE_SERVICE", "DIGITAL", "NO_DELIVERY"].includes(selectedOrder.fulfillment_snapshot?.method_type || "")) && (
+                  <button
+                    disabled={transitioningOrderId === selectedOrder.id}
+                    onClick={() => void handleOrderTransition(selectedOrder.id, "COMPLETED")}
+                    className="px-4 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm disabled:opacity-50 cursor-pointer"
+                  >
+                    ✓ {selectedOrder.fulfillment_snapshot?.method_type === "STORE_PICKUP" ? "Đã bàn giao khách (Trừ kho)" : "Hoàn tất dịch vụ"}
+                  </button>
+                )}
+                {selectedOrder.order_status === "DELIVERING" && (() => {
+                  const dc = (selectedOrder.metadata as Record<string, any> | undefined)?.delivery_confirmation as
+                    | { seller_delivered_at?: string; auto_complete_at?: string }
+                    | undefined;
+                  const deliveredAt = dc?.seller_delivered_at;
+                  const autoCompleteAt = dc?.auto_complete_at;
+                  const isOverdueForAutoComplete = autoCompleteAt ? Date.now() >= new Date(autoCompleteAt).getTime() : false;
+
+                  if (!deliveredAt) {
+                    return (
+                      <button
+                        type="button"
+                        disabled={transitioningOrderId === selectedOrder.id}
+                        onClick={async () => {
+                          setTransitioningOrderId(selectedOrder.id);
+                          try {
+                            const res = await fetch(`/api/orders/${encodeURIComponent(selectedOrder.id)}/mark-delivered`, {
+                              method: "POST",
+                              credentials: "same-origin",
+                            });
+                            const json = await res.json().catch(() => null);
+                            if (!res.ok || !json?.success) {
+                              throw new Error(json?.error || "Không thể báo đã giao hàng.");
+                            }
+                            setSelectedOrder(json.order as Order);
+                          } catch (err) {
+                            alert(err instanceof Error ? err.message : "Không thể báo đã giao hàng.");
+                          } finally {
+                            setTransitioningOrderId(null);
+                          }
+                        }}
+                        className="px-4 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm disabled:opacity-50 cursor-pointer"
+                      >
+                        ✓ Báo đã giao hàng
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70">
+                        ✓ Đã báo giao lúc {formatDateTime(deliveredAt)} • Chờ khách xác nhận nhận hàng
+                      </span>
+                      {isOverdueForAutoComplete && (
+                        <button
+                          disabled={transitioningOrderId === selectedOrder.id}
+                          onClick={() => void handleOrderTransition(selectedOrder.id, "COMPLETED")}
+                          className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm disabled:opacity-50 cursor-pointer"
+                        >
+                          ✓ Chốt hoàn tất (quá hạn chờ)
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+                {["NEW", "CONFIRMED", "PREPARING"].includes(selectedOrder.order_status) && <button disabled={transitioningOrderId === selectedOrder.id} onClick={() => void handleOrderTransition(selectedOrder.id, "CANCELLED")} className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-100 text-red-800 hover:bg-red-200 disabled:opacity-50">Hủy đơn (Nhả giữ chỗ)</button>}
+                {selectedOrder.payment?.payment_status !== "PAID" &&
+                  selectedOrder.payment_status !== "PAID" &&
+                  selectedOrder.order_status !== "CANCELLED" &&
+                  selectedOrder.shipping_status !== "QUOTING" &&
+                  (!["VIETQR", "BANK_TRANSFER", "DEPOSIT"].includes(selectedOrder.payment_snapshot?.method_type || selectedOrder.payment?.payment_method || "VIETQR") ||
+                    isBuyerClaimedTransfer(selectedOrder)) && (
+                  <button
+                    type="button"
+                    disabled={simulatingPaymentId === selectedOrder.id}
+                    onClick={() => void handleSimulateWebhook(selectedOrder.id)}
+                    className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      {simulatingPaymentId === selectedOrder.id
+                        ? "Đang ghi nhận..."
+                        : (selectedOrder.payment_snapshot?.method_type || selectedOrder.payment?.payment_method) === "COD"
+                          ? "Ghi nhận đã thu COD"
+                          : "Xác nhận đã nhận tiền"}
+                    </span>
+                  </button>
+                )}
               </div>
 
               {/* Review Buyer Option when Completed */}

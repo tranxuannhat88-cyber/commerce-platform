@@ -1,5 +1,7 @@
 "use client";
 
+import { DarkSelect } from "@/components/shared/dark-select";
+
 import { useState } from "react";
 import Link from "next/link";
 import {
@@ -37,9 +39,10 @@ export default function BuyerRequestsPage() {
   const [formType, setFormType] = useState<RequestType>("CUSTOM_MANUFACTURING");
   const [formTitle, setFormTitle] = useState("");
   const [formDesc, setFormDesc] = useState("");
-  const [formBudget, setFormBudget] = useState("35.000.000");
+  const [formBudget, setFormBudget] = useState("");
   const [formLocation, setFormLocation] = useState("");
   const [formDeadlineDays, setFormDeadlineDays] = useState("7");
+  const [createError, setCreateError] = useState<string | null>(null);
 
   // Dynamic Multiple Requirement Items
   const [requestItemsList, setRequestItemsList] = useState<Array<{
@@ -49,7 +52,7 @@ export default function BuyerRequestsPage() {
     specification: string;
     target_price: string;
   }>>([
-    { name: "Trục Inox 304 D25x180mm", quantity: "200", unit: "chi tiết", specification: "Tiện ren M16, dung sai ±0.01mm", target_price: "175.000" },
+    { name: "", quantity: "1", unit: "cái", specification: "", target_price: "" },
   ]);
 
   const handleAddItemRow = () => {
@@ -78,7 +81,7 @@ export default function BuyerRequestsPage() {
     return matchTab && matchSearch;
   });
 
-  const handleCreateSubmit = (e: React.FormEvent) => {
+  const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTitle.trim()) return;
 
@@ -97,7 +100,9 @@ export default function BuyerRequestsPage() {
         created_at: new Date().toISOString(),
       }));
 
-    createRequest({
+    setCreateError(null);
+    try {
+    await createRequest({
       request_type: formType,
       visibility: "PUBLIC_LINK",
       title: formTitle.trim(),
@@ -117,24 +122,20 @@ export default function BuyerRequestsPage() {
           created_at: new Date().toISOString(),
         }
       ],
-      attachments: [
-        {
-          id: `att-${Date.now()}`,
-          request_id: "",
-          file_name: "Ban-ve-ky-thuat-yeu-cau.pdf",
-          file_url: "https://example.com/drawings/sample.pdf",
-          file_size: 1850000,
-          mime_type: "application/pdf",
-          created_at: new Date().toISOString(),
-        }
-      ],
+      attachments: [],
     });
+    } catch (error) {
+      setCreateError(`Không thể tạo RFQ trên máy chủ: ${error instanceof Error ? error.message : "lỗi chưa xác định"}`);
+      return;
+    }
 
     // Reset Form
     setFormTitle("");
     setFormDesc("");
     setFormBudget("");
     setFormLocation("");
+    setRequestItemsList([{ name: "", quantity: "1", unit: "cái", specification: "", target_price: "" }]);
+    setCreateError(null);
     setIsCreateOpen(false);
   };
 
@@ -159,9 +160,9 @@ export default function BuyerRequestsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl md:text-2xl font-black text-neutral-900 dark:text-neutral-100">
-            Yêu Cầu Mua Hàng & RFQ (Demand)
+            Yêu Cầu Mua Hàng (RFQ)
           </h2>
-          <p className="text-xs text-neutral-500 mt-0.5">
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
             Tạo yêu cầu mua hoặc gia công nhiều hạng mục, gửi link qua Zalo/Email để các xưởng vào gửi báo giá
           </p>
         </div>
@@ -178,7 +179,15 @@ export default function BuyerRequestsPage() {
       {/* Tabs & Search Filter */}
       <div className="flex flex-col md:flex-row items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 p-1 bg-neutral-200/60 dark:bg-neutral-800 rounded-xl w-full md:w-auto overflow-x-auto">
-          {(["ALL", "OPEN", "QUOTING", "SELECTED", "CLOSED"] as const).map((tab) => (
+          {(["ALL", "OPEN", "QUOTING", "SELECTED", "CLOSED"] as const).map((tab) => {
+            const tabLabels: Record<"ALL" | "OPEN" | "QUOTING" | "SELECTED" | "CLOSED", string> = {
+              ALL: `Tất cả (${requests.length})`,
+              OPEN: "Đang mở",
+              QUOTING: "Đã có báo giá",
+              SELECTED: "Đã chọn NCC",
+              CLOSED: "Đã đóng",
+            };
+            return (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -188,9 +197,10 @@ export default function BuyerRequestsPage() {
                   : "text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
               }`}
             >
-              {tab === "ALL" ? `Tất cả (${requests.length})` : tab}
+              {tabLabels[tab]}
             </button>
-          ))}
+            );
+          })}
         </div>
 
         <div className="relative w-full md:w-72">
@@ -321,16 +331,16 @@ export default function BuyerRequestsPage() {
                 <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
                   Loại Yêu Cầu:
                 </label>
-                <select
+                <DarkSelect
                   value={formType}
-                  onChange={(e) => setFormType(e.target.value as RequestType)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
-                >
-                  <option value="CUSTOM_MANUFACTURING">Gia công sản xuất cơ khí / CNC / May mặc</option>
-                  <option value="PRODUCT_REQUEST">Mua sắm vật tư / Sản phẩm công nghiệp</option>
-                  <option value="SERVICE_REQUEST">Dịch vụ kỹ thuật / Bảo trì / Thi công</option>
-                  <option value="PROCUREMENT_REQUEST">Thu mua số lượng lớn (B2B Procurement)</option>
-                </select>
+                  options={[
+                    { value: "CUSTOM_MANUFACTURING", label: "Gia công sản xuất cơ khí / CNC / May mặc" },
+                    { value: "PRODUCT_REQUEST", label: "Mua sắm vật tư / Sản phẩm công nghiệp" },
+                    { value: "SERVICE_REQUEST", label: "Dịch vụ kỹ thuật / Bảo trì / Thi công" },
+                    { value: "PROCUREMENT_REQUEST", label: "Thu mua số lượng lớn (B2B Procurement)" },
+                  ]}
+                  onChange={(val) => setFormType(val as RequestType)}
+                />
               </div>
 
               {/* Title */}
@@ -430,7 +440,7 @@ export default function BuyerRequestsPage() {
                   placeholder="Ghi rõ yêu cầu vật liệu, phương thức giao hàng, nghiệm thu..."
                   value={formDesc}
                   onChange={(e) => setFormDesc(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 resize-none"
                 />
               </div>
 
@@ -482,10 +492,16 @@ export default function BuyerRequestsPage() {
               </div>
 
               {/* Attachments Note */}
-              <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 text-xs text-blue-900 dark:text-blue-200 flex items-center gap-2">
-                <Paperclip className="w-4 h-4 text-blue-600 shrink-0" />
-                <span>Tự động đính kèm file bản vẽ kỹ thuật và mã hóa fingerprint SHA-256 bảo vệ bản quyền.</span>
+              <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-600 dark:text-neutral-300 flex items-center gap-2">
+                <Paperclip className="w-4 h-4 text-neutral-500 shrink-0" />
+                <span>Yêu cầu sẽ được gửi không kèm tệp đính kèm mẫu.</span>
               </div>
+
+              {createError && (
+                <div role="alert" className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300">
+                  {createError}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-neutral-100 dark:border-neutral-800">
                 <button

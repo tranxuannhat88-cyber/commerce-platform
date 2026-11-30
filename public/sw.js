@@ -1,4 +1,4 @@
-const CACHE_NAME = 'commerce-pwa-v2.1.0';
+const CACHE_NAME = 'commerce-pwa-v2.2.0';
 const OFFLINE_URL = '/offline';
 
 const PRECACHE_ASSETS = [
@@ -43,8 +43,12 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // 1. Only handle GET requests; never touch POST/PUT/DELETE
-  if (request.method !== 'GET') {
+  // 1. Only handle GET requests and bypass localhost/127.0.0.1 dev servers so Turbopack chunks stay fresh
+  if (
+    request.method !== 'GET' ||
+    url.hostname === '127.0.0.1' ||
+    url.hostname === 'localhost'
+  ) {
     return;
   }
 

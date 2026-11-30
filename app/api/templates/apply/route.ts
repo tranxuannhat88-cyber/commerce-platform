@@ -1,52 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ServerDbManager } from "@/lib/server/db";
-import { STORE_TEMPLATES } from "@/lib/templates/definitions";
+import { authorizeApiActor } from "@/lib/server/api-auth";
+import { applyTemplateToStoreCommand, CommandError } from "@/lib/server/order-commands";
 
 export async function POST(req: NextRequest) {
+  const actor = await authorizeApiActor(req, "seller");
+  if (!actor.ok) {
+    return NextResponse.json({ success: false, code: actor.error }, { status: actor.status, headers: { "Cache-Control": "no-store" } });
+  }
+  let body: any;
   try {
-    const body = await req.json();
-    const { storeId, templateId, actorId } = body;
-
-    if (!templateId) {
-      return NextResponse.json({ success: false, error: "Missing templateId" }, { status: 400 });
-    }
-
-    const template = STORE_TEMPLATES.find((t) => t.id === templateId || t.code === templateId);
-    if (!template) {
-      return NextResponse.json({ success: false, error: "Template not found" }, { status: 404 });
-    }
-
-    // Check entitlement if paid
-    if (template.pricing_type === "PAID") {
-      const hasLicense = ServerDbManager.hasActiveLicense(actorId, template.id) || ServerDbManager.hasActiveLicense(actorId, template.code);
-      if (!hasLicense) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "UNAUTHORIZED_TEMPLATE_PURCHASE_REQUIRED",
-            message: `Actor ${actorId} does not own active license for template ${template.name}`,
-          },
-          { status: 403 }
-        );
-      }
-    }
-
-    // Update store
-    if (storeId) {
-      const store = ServerDbManager.getStoreBySlug(storeId);
-      if (store) {
-        store.active_template_id = template.id;
-        store.template_version = template.version;
-        ServerDbManager.upsertStore(store);
-      }
-    }
-
-    return NextResponse.json({
-      success: true,
-      appliedTemplate: template,
-      message: `Template ${template.name} applied successfully.`,
-    });
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ success: false, code: "INVALID_JSON" }, { status: 400 });
+  }
+  try {
+    const { result, revision } = await ServerDbManager.runTransactionAsync((db) => applyTemplateToStoreCommand(db as any, actor, body));
+    return NextResponse.json(
+      {
+        success: true,
+        revision,
+        ...result,
+        message: `Template ${result.appliedTemplate.name} applied successfully.`,
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err: unknown) {
+    if (err instanceof CommandError) {
+      return NextResponse.json(
+        { success: false, code: err.code, error: err.message },
+        { status: err.status, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     console.error("POST /api/templates/apply error:", err);
     return NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 });
   }

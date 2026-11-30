@@ -31,9 +31,10 @@ import {
 import { useCommerceStore } from "@/lib/db/store";
 import { formatVND, formatDateTime, isValidVietnamesePhone, getPhoneValidationError, cleanPhoneNumber } from "@/lib/utils";
 import { GuestClaimCard } from "@/components/auth/guest-claim-card";
-import { Order, OrderItem, Store, ActorPaymentAccount } from "@/types";
+import { Order, OrderItem, Store, ActorPaymentAccount, TransactionReview } from "@/types";
 import { ReviewModal } from "@/components/reviews/review-modal";
 import confetti from "canvas-confetti";
+import { shouldApplyServerSnapshot } from "@/lib/client/server-revision";
 
 export default function OrderStatusPage() {
   const params = useParams();
@@ -69,29 +70,72 @@ export default function OrderStatusPage() {
   const [serverOrder, setServerOrder] = useState<Order | null>(null);
   const [serverStore, setServerStore] = useState<Store | null>(null);
   const [serverPaymentAccounts, setServerPaymentAccounts] = useState<ActorPaymentAccount[]>([]);
+  const [serverReviews, setServerReviews] = useState<TransactionReview[]>([]);
+  const [paymentSimError, setPaymentSimError] = useState<string | null>(null);
 
   const localOrder = orders.find((o) => o.order_number === orderNumber || o.id === orderNumber);
-  const order = localOrder || serverOrder;
+  const order = serverOrder || localOrder;
+  const mergedReviews =
+    serverReviews.length > 0
+      ? [...serverReviews, ...reviews.filter((r) => !serverReviews.some((sr) => sr.id === r.id))]
+      : reviews;
 
   useEffect(() => {
-    if (!localOrder && orderNumber) {
-      fetch(`/api/sync/orders`)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data && data.success && data.orders) {
-            const found = data.orders.find((o: Order) => o.order_number === orderNumber || o.id === orderNumber);
-            if (found) {
-              setServerOrder(found);
-            }
+    if (!orderNumber) return;
+    let disposed = false;
+    const token =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("token")?.trim() || ""
+        : "";
+    const customerPhone = localOrder?.customer_phone?.trim() || "";
+    if (!token && !customerPhone) return;
+
+    const refresh = async () => {
+      try {
+        if (token) {
+          const res = await fetch(
+            `/api/orders/${encodeURIComponent(orderNumber)}/public?token=${encodeURIComponent(token)}`,
+            { cache: "no-store" }
+          );
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!disposed && data?.success && data.order) {
+            setServerOrder((prev) => ({ ...(prev || localOrder || {}), ...data.order } as Order));
           }
-        })
-        .catch(() => {});
-    }
-  }, [localOrder, orderNumber]);
+          return;
+        }
+        const res = await fetch("/api/orders/lookup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ order_number: orderNumber, phone: customerPhone }),
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!disposed && data?.success && data.order && localOrder) {
+          setServerOrder({
+            ...localOrder,
+            order_status: data.order.order_status ?? localOrder.order_status,
+            payment_status: data.order.payment_status ?? localOrder.payment_status,
+            updated_at: data.order.updated_at ?? localOrder.updated_at,
+          });
+        }
+      } catch {
+        // Ignore transient poll failures
+      }
+    };
+
+    void refresh();
+    const timer = setInterval(() => void refresh(), 5000);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [orderNumber, localOrder?.customer_phone]);
 
   useEffect(() => {
     if (storeSlug) {
-      fetch(`/api/sync/store?slug=${encodeURIComponent(storeSlug)}`)
+      fetch(`/api/storefront/store?slug=${encodeURIComponent(storeSlug)}`, { cache: "no-store" })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data?.store) setServerStore(data.store);
@@ -100,6 +144,27 @@ export default function OrderStatusPage() {
         .catch(() => {});
     }
   }, [storeSlug]);
+
+  useEffect(() => {
+    if (!order?.order_number) return;
+    let cancelled = false;
+    const buyerActorId = order.buyer_guest_identity_id || `buyer:${order.id}`;
+    const txId = `tx-${order.order_number}`;
+    fetch(
+      `/api/reviews?transaction_id=${encodeURIComponent(txId)}&current_actor_id=${encodeURIComponent(buyerActorId)}`,
+      { cache: "no-store" }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.success && Array.isArray(data.reviews)) {
+          setServerReviews(data.reviews);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [order?.id, order?.order_number, order?.buyer_guest_identity_id, reviews.length]);
 
   useEffect(() => {
     if (order) {
@@ -213,12 +278,19 @@ export default function OrderStatusPage() {
     setTimeout(() => setter(false), 2000);
   };
 
-  const handleSimulateWebhook = () => {
+  const handleSimulateWebhook = async () => {
     setIsSimulating(true);
-    setTimeout(() => {
-      confirmPayment(order.id);
+    setPaymentSimError(null);
+    try {
+      const res = await confirmPayment(order.id, undefined, true, "guest", order);
+      if (res.success && res.order) {
+        setServerOrder(res.order);
+      } else if (!res.success) {
+        setPaymentSimError(res.error || "Không thể xác nhận thanh toán lúc này.");
+      }
+    } finally {
       setIsSimulating(false);
-    }, 800);
+    }
   };
 
   // Realtime phone input handler with strict validation
@@ -294,7 +366,7 @@ export default function OrderStatusPage() {
             className="flex items-center gap-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:text-neutral-900"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>{store.store_name}</span>
+            <span>{targetStore.store_name}</span>
           </Link>
           <span className="font-mono text-xs font-bold text-neutral-500">
             {order.order_number}
@@ -304,7 +376,30 @@ export default function OrderStatusPage() {
 
       <main className="max-w-3xl mx-auto px-4 pt-6 space-y-6">
         {/* Status Hero Card */}
-        {isPaid ? (
+        {order.order_status === "CANCELLED" ? (
+          isPaid ? (
+            <div className="p-6 md:p-8 rounded-3xl bg-amber-700 text-white text-center space-y-3 shadow-xl">
+              <div className="w-16 h-16 rounded-full bg-white/20 flex items-center justify-center mx-auto text-white backdrop-blur-md">
+                <AlertCircle className="w-10 h-10" />
+              </div>
+              <h2 className="text-2xl font-black tracking-tight">ĐƠN HÀNG ĐÃ HỦY (ĐÃ GHI NHẬN THANH TOÁN)</h2>
+              <p className="text-xs text-amber-100 max-w-md mx-auto leading-relaxed">
+                Đơn hàng này đã bị hủy trước khi giao nhưng hệ thống vẫn giữ nguyên lịch sử đã thanh toán{" "}
+                <strong>{formatVND(order.total_amount)}</strong> để người bán đối soát. Không giao hàng và không phát sinh hoàn tiền tự động.
+              </p>
+            </div>
+          ) : (
+            <div className="p-6 md:p-8 rounded-3xl bg-rose-700 text-white text-center space-y-3 shadow-xl">
+              <div className="w-16 h-16 rounded-full bg-white/20 flex items-center justify-center mx-auto text-white backdrop-blur-md">
+                <X className="w-10 h-10" />
+              </div>
+              <h2 className="text-2xl font-black tracking-tight">ĐƠN HÀNG ĐÃ HỦY</h2>
+              <p className="text-xs text-rose-100 max-w-md mx-auto leading-relaxed">
+                Đơn hàng này đã bị hủy và không còn hiệu lực giao hàng hay thu tiền. Bạn không cần thanh toán cho đơn hàng này.
+              </p>
+            </div>
+          )
+        ) : isPaid ? (
           <div className="p-6 md:p-8 rounded-3xl bg-emerald-600 text-white text-center space-y-3 shadow-xl animate-in zoom-in-95">
             <div className="w-16 h-16 rounded-full bg-white/20 flex items-center justify-center mx-auto text-white backdrop-blur-md">
               <CheckCircle2 className="w-10 h-10" />
@@ -368,7 +463,7 @@ export default function OrderStatusPage() {
             </div>
             <h2 className="text-2xl font-black tracking-tight">{formatVND(order.total_amount)}</h2>
             <p className="text-xs text-teal-100 max-w-md mx-auto">
-              Quý khách vui lòng đến địa chỉ {order.fulfillment_snapshot?.pickup_location || store.address || "Showroom"} để nhận hàng và thanh toán trực tiếp.
+              Quý khách vui lòng đến địa chỉ {order.fulfillment_snapshot?.pickup_location || targetStore.address || "Showroom"} để nhận hàng và thanh toán trực tiếp.
             </p>
           </div>
         ) : isCOD ? (
@@ -396,13 +491,15 @@ export default function OrderStatusPage() {
           </div>
         )}
 
-        {/* Verified Review CTA (Only when order is COMPLETED / PAID) */}
-        {isPaid && (() => {
-          const currentActorId = currentContext.actor_id || currentUser?.id || "guest_buyer";
-          const hasReviewed = reviews.some(
+        {/* Verified Review CTA (When order is PAID or COMPLETED and not CANCELLED) */}
+        {(isPaid || order.order_status === "COMPLETED") && order.order_status !== "CANCELLED" && (() => {
+          const currentActorId = order.buyer_guest_identity_id || `buyer:${order.id}`;
+          const hasReviewed = mergedReviews.some(
             (r) =>
               (r.order_id === order.id || r.order_number === order.order_number) &&
-              (r.reviewer_actor_id === currentActorId || r.reviewer_role === "BUYER" || r.reviewer_guest_identity_id === order.buyer_guest_identity_id)
+              (r.reviewer_actor_id === currentActorId ||
+                r.reviewer_role === "BUYER" ||
+                Boolean(order.buyer_guest_identity_id && r.reviewer_guest_identity_id === order.buyer_guest_identity_id))
           );
           const orderInvitation = reviewInvitations.find(
             (inv) => inv.order_number === order.order_number || inv.order_id === order.id
@@ -461,17 +558,31 @@ export default function OrderStatusPage() {
           );
         })()}
 
-        {/* Dynamic QR Payment Box (if not paid & needs QR transfer & not quoting & not pay later & not pay at store) */}
-        {!isPaid && !isCOD && !isQuoting && !isPayLater && !isPayAtStore && (
+        {/* Dynamic QR Payment Box (if not cancelled, not paid, & needs QR transfer & not quoting & not pay later & not pay at store) */}
+        {order.order_status !== "CANCELLED" && !isPaid && !isCOD && !isQuoting && !isPayLater && !isPayAtStore && (() => {
+          const payableQrAmount = isDeposit ? depositPayable : order.total_amount;
+          const qrBank = qrBankBin || defaultServerAcc?.bank_bin || targetStore.payment_settings?.bank_bin || "970422";
+          const effectiveQrUrl =
+            order.payment?.qr_code_url ||
+            (bankAccount && payableQrAmount > 0
+              ? `https://img.vietqr.io/image/${qrBank}-${bankAccount}-compact2.png?amount=${payableQrAmount}&addInfo=${encodeURIComponent(order.order_number.replace(/[^a-zA-Z0-9]/g, ""))}&accountName=${encodeURIComponent(accountHolder)}`
+              : "");
+          return (
           <div className="p-6 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm space-y-6">
             <div className="flex flex-col md:flex-row items-center justify-center gap-8">
               {/* Dynamic QR Code Image */}
               <div className="p-3 bg-white rounded-2xl shadow-md border border-neutral-200 text-center shrink-0">
-                <img
-                  src={order.payment?.qr_code_url}
-                  alt="VietQR Payment"
-                  className="w-56 h-56 object-contain rounded-xl"
-                />
+                {effectiveQrUrl ? (
+                  <img
+                    src={effectiveQrUrl}
+                    alt="VietQR Payment"
+                    className="w-56 h-56 object-contain rounded-xl"
+                  />
+                ) : (
+                  <div className="w-56 h-56 rounded-xl bg-neutral-100 flex items-center justify-center p-4 text-xs font-semibold text-neutral-500">
+                    Chưa có mã QR ngân hàng
+                  </div>
+                )}
                 <p className="text-[10px] text-neutral-400 font-mono mt-2">
                   Chuẩn VietQR NAPAS 24/7
                 </p>
@@ -531,35 +642,72 @@ export default function OrderStatusPage() {
               </div>
             </div>
 
-            {/* Test Simulation Webhook CTA */}
-            <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 flex flex-col sm:flex-row items-center justify-between gap-3">
+            {/* Transfer confirmation guidance */}
+            <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="text-left">
-                <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-emerald-600" />
-                  <span>Kiểm thử xác nhận thanh toán Realtime:</span>
+                <p className="text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-blue-600" />
+                  <span>Sau khi chuyển khoản thành công:</span>
                 </p>
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                  Nhấn để giả lập Webhook từ Ngân hàng gửi tín hiệu xác nhận về hệ thống.
+                <p className="text-[11px] text-blue-700 dark:text-blue-300">
+                  Mở mục Đơn hàng của tôi để bấm báo đã chuyển khoản và theo dõi trạng thái đối soát từ cửa hàng.
                 </p>
               </div>
 
-              <button
-                onClick={handleSimulateWebhook}
-                disabled={isSimulating}
-                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-600/20 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              <Link
+                href={`/my-orders/${encodeURIComponent(order.order_number)}`}
+                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 whitespace-nowrap"
               >
-                <Zap className="w-3.5 h-3.5" />
-                <span>{isSimulating ? "Đang xác nhận..." : "Giả Lập Thanh Toán Ngay"}</span>
-              </button>
+                <span>Báo đã chuyển khoản</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* Order Items & Customer Summary */}
         <div className="p-6 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-xs space-y-4">
-          <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100 pb-2 border-b border-neutral-100 dark:border-neutral-800">
-            Chi tiết đơn hàng
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-neutral-100 dark:border-neutral-800">
+            <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
+              Chi tiết đơn hàng
+            </h3>
+            {(() => {
+              const statusLabels: Record<string, { text: string; className: string }> = {
+                NEW: { text: "Chờ người bán xác nhận", className: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300" },
+                CONFIRMED: { text: "Người bán đã xác nhận", className: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
+                PREPARING: { text: "Đang chuẩn bị", className: "bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300" },
+                DELIVERING: { text: "Đang giao hàng", className: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" },
+                COMPLETED: { text: "Hoàn tất", className: "bg-emerald-600 text-white" },
+                CANCELLED: { text: "Đã hủy", className: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300" },
+              };
+              const sellerDeliveredAt =
+                (order.metadata as Record<string, any> | undefined)?.delivery_confirmation?.seller_delivered_at ||
+                (order as unknown as { delivery_confirmation?: { seller_delivered_at?: string } }).delivery_confirmation?.seller_delivered_at;
+              const isPrepaidTransfer = !isCOD && !isPayLater && !isPayAtStore;
+              const isClaimedTransfer =
+                !isPaid &&
+                (order.payment_claim?.status === "CLAIMED" ||
+                  (order.metadata as Record<string, any> | undefined)?.payment_claim?.status === "CLAIMED");
+              const badge =
+                order.order_status === "DELIVERING" && sellerDeliveredAt
+                  ? {
+                      text: "Đã giao • Chờ khách xác nhận",
+                      className: "bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 border border-teal-300 dark:border-teal-800",
+                    }
+                  : order.order_status === "NEW" && isPrepaidTransfer && !isPaid
+                  ? {
+                      text: isClaimedTransfer ? "Chờ shop xác nhận thanh toán" : "Chờ thanh toán",
+                      className: "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300",
+                    }
+                  : statusLabels[order.order_status] || { text: order.order_status, className: "bg-neutral-100 text-neutral-800" };
+              return (
+                <span data-testid="buyer-order-status" className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${badge.className}`}>
+                  {badge.text}
+                </span>
+              );
+            })()}
+          </div>
 
           <div className="divide-y divide-neutral-100 dark:divide-neutral-800 text-xs">
             {order.items?.map((item: OrderItem) => (
@@ -647,18 +795,7 @@ export default function OrderStatusPage() {
           </Link>
         </div>
 
-        {/* ========================================================================= */}
-        {/* PROGRESSIVE IDENTITY: GUEST SAVE ORDER ACTION BOX                         */}
-        {/* ========================================================================= */}
-        <GuestClaimCard
-          type="ORDER"
-          order={order}
-          initialPhone={order.customer_phone}
-          onClaimSuccess={(user) => {
-            setIsOrderSaved(true);
-            setRegName(user.full_name);
-          }}
-        />
+        {/* Legacy GuestClaimCard disabled per DEC-MUA-04A (no auto-claim by phone) */}
       </main>
 
       {/* ========================================================================= */}

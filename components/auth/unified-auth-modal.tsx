@@ -88,8 +88,7 @@ export function UnifiedAuthModal({
     if (e) e.preventDefault();
     setErrorMessage(null);
 
-    const normalized = PhoneNormalizationService.normalize(phone);
-    if (!PhoneNormalizationService.isValidVietnamPhone(phone) && !normalized.startsWith("+")) {
+    if (!PhoneNormalizationService.isValidPhone(phone)) {
       setErrorMessage("Vui lòng nhập số điện thoại hợp lệ (Ví dụ: 0988 123 456).");
       return;
     }
@@ -332,14 +331,6 @@ export function UnifiedAuthModal({
                 {PhoneNormalizationService.maskPhone(phone)}
               </p>
             </div>
-
-            {/* Demo Hint Helper */}
-            {demoCode && (
-              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 text-[11px] text-amber-800 dark:text-amber-300 text-center flex items-center justify-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                <span>Mã thử nghiệm Public Test: <strong>{demoCode}</strong></span>
-              </div>
-            )}
 
             {/* 6 OTP Boxes */}
             <div className="flex items-center justify-center gap-2 sm:gap-2.5" onPaste={handleOtpPaste}>

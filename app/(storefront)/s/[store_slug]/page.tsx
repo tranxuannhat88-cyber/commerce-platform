@@ -15,7 +15,7 @@ interface Props {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { store_slug } = await params;
-  const data = StorefrontDataResolver.resolvePublicStore(store_slug);
+  const data = await StorefrontDataResolver.resolvePublicStore(store_slug);
 
   if (!data) {
     return {
@@ -77,7 +77,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function PublicStoreCanonicalPage({ params }: Props) {
   const { store_slug } = await params;
-  const data = StorefrontDataResolver.resolvePublicStore(store_slug);
+  const data = await StorefrontDataResolver.resolvePublicStore(store_slug);
 
   return <PublicStoreView initialData={data} storeSlug={store_slug} />;
 }

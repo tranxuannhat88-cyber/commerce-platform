@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ShieldCheck,
@@ -28,6 +28,11 @@ export default function StorePublicSettingsPage() {
   const { store, updateStorePublicSettings } = useCommerceStore();
 
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const lastHydratedKeyRef = useRef<string>("");
 
   // Form State for Public Settings
   const [publicSettings, setPublicSettings] = useState<StorePublicSettings>(
@@ -39,11 +44,45 @@ export default function StorePublicSettingsPage() {
     store.policy_settings || DEFAULT_STORE_POLICIES
   );
 
-  const handleSave = (e: React.FormEvent) => {
+  const snapshotKey = (s: typeof store) =>
+    JSON.stringify({
+      id: s.id,
+      updated_at: s.updated_at,
+      public_settings: s.public_settings,
+      policy_settings: s.policy_settings,
+    });
+
+  useEffect(() => {
+    if (!store || isDirty || savingRef.current) return;
+    const key = snapshotKey(store);
+    if (key === lastHydratedKeyRef.current) return;
+    lastHydratedKeyRef.current = key;
+    if (store.public_settings) setPublicSettings(store.public_settings);
+    if (store.policy_settings) setPolicySettings(store.policy_settings);
+  }, [store, isDirty]);
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateStorePublicSettings(publicSettings, policySettings);
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3500);
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsDirty(true);
+    setSavedSuccess(false);
+    setSaveError(null);
+    setIsSaving(true);
+    try {
+      const saved = await updateStorePublicSettings(publicSettings, policySettings);
+      lastHydratedKeyRef.current = snapshotKey(saved);
+      setIsDirty(false);
+      setSaveError(null);
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3500);
+    } catch (err) {
+      setSavedSuccess(false);
+      setSaveError(err instanceof Error ? err.message : "Không thể lưu cấu hình hiển thị công khai.");
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -86,6 +125,12 @@ export default function StorePublicSettingsPage() {
         </div>
       </div>
 
+      {saveError && (
+        <div role="alert" className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-bold">
+          Lỗi lưu cấu hình: {saveError}
+        </div>
+      )}
+
       {savedSuccess && (
         <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center gap-3 text-emerald-800 dark:text-emerald-200 animate-in fade-in">
           <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
@@ -106,7 +151,8 @@ export default function StorePublicSettingsPage() {
         </div>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-6">
+      <form onSubmit={handleSave} onChangeCapture={() => { if (savingRef.current) return; setIsDirty(true); setSavedSuccess(false); }} className="space-y-6">
+        <fieldset disabled={isSaving} className="space-y-6 disabled:opacity-75">
         {/* Section 1: Brand & Identity */}
         <div className="p-6 rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 space-y-4 shadow-2xs">
           <div className="flex items-center gap-2 pb-2 border-b border-neutral-100 dark:border-neutral-800">
@@ -335,7 +381,7 @@ export default function StorePublicSettingsPage() {
                 rows={2}
                 value={policySettings.shipping_policy || ""}
                 onChange={(e) => setPolicySettings({ ...policySettings, shipping_policy: e.target.value })}
-                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs"
+                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs resize-none"
               />
             </div>
 
@@ -347,7 +393,7 @@ export default function StorePublicSettingsPage() {
                 rows={2}
                 value={policySettings.return_policy || ""}
                 onChange={(e) => setPolicySettings({ ...policySettings, return_policy: e.target.value })}
-                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs"
+                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs resize-none"
               />
             </div>
 
@@ -359,7 +405,7 @@ export default function StorePublicSettingsPage() {
                 rows={2}
                 value={policySettings.warranty_policy || ""}
                 onChange={(e) => setPolicySettings({ ...policySettings, warranty_policy: e.target.value })}
-                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs"
+                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs resize-none"
               />
             </div>
 
@@ -371,22 +417,29 @@ export default function StorePublicSettingsPage() {
                 rows={2}
                 value={policySettings.payment_terms || ""}
                 onChange={(e) => setPolicySettings({ ...policySettings, payment_terms: e.target.value })}
-                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs"
+                className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs resize-none"
               />
             </div>
           </div>
         </div>
 
         {/* Submit Button */}
-        <div className="pt-2">
+        <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-3">
           <button
             type="submit"
-            className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+            disabled={isSaving}
+            className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <Save className="w-4 h-4" />
-            <span>LƯU CẤU HÌNH HIỂN THỊ CÔNG KHAI</span>
+            <span>{isSaving ? "ĐANG LƯU..." : "LƯU CẤU HÌNH HIỂN THỊ CÔNG KHAI"}</span>
           </button>
+          {saveError && (
+            <div role="alert" className="text-xs font-bold text-red-600 dark:text-red-400">
+              Lỗi: {saveError}
+            </div>
+          )}
         </div>
+        </fieldset>
       </form>
     </div>
   );

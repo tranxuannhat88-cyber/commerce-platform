@@ -20,7 +20,9 @@ interface ContextSwitcherProps {
 }
 
 export function ContextSwitcher({ className = "", isCompact = false }: ContextSwitcherProps) {
-  const { currentContext, getWorkContexts, switchContext, currentUser, personalActor, organization, organizations } = useCommerceStore();
+  const { currentContext, getWorkContexts, switchContext, currentUser, personalActor, organization, organizations, subscription } = useCommerceStore();
+  const activeBadgePlan =
+    (subscription?.actor_id === currentContext.actor_id ? subscription?.plan_code : currentContext.plan_code) || "FREE";
   const [isOpen, setIsOpen] = useState(false);
   const [showCreateOrg, setShowCreateOrg] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -122,8 +124,8 @@ export function ContextSwitcher({ className = "", isCompact = false }: ContextSw
                   {currentContext.role}
                 </span>
               )}
-              <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase tracking-tight ${getPlanBadgeClass(currentContext.plan_code)}`}>
-                Gói {currentContext.plan_code || "FREE"}
+              <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-black uppercase tracking-tight ${getPlanBadgeClass(activeBadgePlan)}`}>
+                Gói {activeBadgePlan}
               </span>
             </div>
           </div>

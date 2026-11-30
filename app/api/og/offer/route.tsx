@@ -13,8 +13,17 @@ export async function GET(req: NextRequest) {
     const directTitle = searchParams.get("title") || "";
     const directPrice = searchParams.get("price") || "";
 
-    const offer = offerSlug ? ServerDbManager.getOfferBySlug(storeSlug, offerSlug) : null;
-    const store = storeSlug ? ServerDbManager.getStoreBySlug(storeSlug) : null;
+    const db = await ServerDbManager.getDbAsync();
+    const cleanStore = storeSlug.trim().toLowerCase();
+    const cleanOffer = offerSlug.trim().toLowerCase();
+    const offer = offerSlug
+      ? db.offers.find((o) => o.slug?.toLowerCase() === cleanOffer && (!cleanStore || o.store_slug?.toLowerCase() === cleanStore)) ||
+        db.offers.find((o) => o.id === offerSlug) ||
+        null
+      : null;
+    const store = storeSlug
+      ? db.stores.find((s) => s.slug?.toLowerCase() === cleanStore || s.id === storeSlug) || null
+      : null;
 
     // 1. Check if offer has an image (Prioritize offer's cover image, then first item's image, then store logo)
     const rawImage = offer?.image_url || (offer?.items && offer.items.length > 0 && offer.items[0]?.image_url) || store?.logo_url;

@@ -12,6 +12,7 @@ import {
   LayoutTemplate,
 } from "lucide-react";
 import { StoreEditorCustomization } from "./types";
+import { DarkSelect } from "@/components/shared/dark-select";
 
 interface StoreCustomizationPanelProps {
   customization: StoreEditorCustomization;
@@ -26,6 +27,8 @@ interface StoreCustomizationPanelProps {
   isPremiumTemplate?: boolean;
   templatePrice?: number | string;
   onChangeTemplate?: () => void;
+  saveError?: string | null;
+  saveSuccessMsg?: boolean;
 }
 
 export function StoreCustomizationPanel({
@@ -41,6 +44,8 @@ export function StoreCustomizationPanel({
   isPremiumTemplate,
   templatePrice,
   onChangeTemplate,
+  saveError,
+  saveSuccessMsg,
 }: StoreCustomizationPanelProps) {
   if (!isOpen) {
     return (
@@ -82,6 +87,7 @@ export function StoreCustomizationPanel({
           </button>
         </div>
 
+        <fieldset disabled={isSaving} className="space-y-5 disabled:opacity-75">
         {/* 0. MẪU GIAO DIỆN HIỆN TẠI */}
         <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200/70 dark:border-neutral-700/60 space-y-2.5">
           <div className="flex items-center justify-between">
@@ -260,48 +266,44 @@ export function StoreCustomizationPanel({
           <div className="grid grid-cols-2 gap-2">
             {/* Primary CTA */}
             <div className="space-y-1">
-              <label className="text-[10px] text-neutral-500 font-bold">Nút chính</label>
-              <div className="relative">
-                <select
-                  value={customization.primary_cta_text}
-                  onChange={(e) =>
-                    onUpdate((prev) => ({
-                      ...prev,
-                      primary_cta_text: e.target.value,
-                    }))
-                  }
-                  className="w-full text-[11px] font-medium py-1.5 pl-2 pr-5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 appearance-none outline-none cursor-pointer"
-                >
-                  <option value="Xem sản phẩm">Xem sản phẩm</option>
-                  <option value="Mua ngay">Mua ngay</option>
-                  <option value="Liên hệ">Liên hệ</option>
-                  <option value="Yêu cầu báo giá">Báo giá</option>
-                  <option value="Xem Offer">Xem Offer</option>
-                </select>
-                <ChevronDown className="w-3 h-3 text-neutral-400 absolute right-1.5 top-2.5 pointer-events-none" />
-              </div>
+              <label className="text-[10px] text-neutral-500 dark:text-neutral-400 font-bold">Nút chính</label>
+              <DarkSelect
+                value={customization.primary_cta_text}
+                onChange={(val) =>
+                  onUpdate((prev) => ({
+                    ...prev,
+                    primary_cta_text: val,
+                  }))
+                }
+                className="text-[11px]"
+                options={[
+                  { value: "Xem sản phẩm", label: "Xem sản phẩm" },
+                  { value: "Mua ngay", label: "Mua ngay" },
+                  { value: "Liên hệ", label: "Liên hệ" },
+                  { value: "Yêu cầu báo giá", label: "Báo giá" },
+                  { value: "Xem Offer", label: "Xem Offer" },
+                ]}
+              />
             </div>
 
             {/* Secondary CTA */}
             <div className="space-y-1">
-              <label className="text-[10px] text-neutral-500 font-bold">Nút phụ</label>
-              <div className="relative">
-                <select
-                  value={customization.secondary_cta_text}
-                  onChange={(e) =>
-                    onUpdate((prev) => ({
-                      ...prev,
-                      secondary_cta_text: e.target.value,
-                    }))
-                  }
-                  className="w-full text-[11px] font-medium py-1.5 pl-2 pr-5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 appearance-none outline-none cursor-pointer"
-                >
-                  <option value="Liên hệ ngay">Liên hệ</option>
-                  <option value="Xem giới thiệu">Giới thiệu</option>
-                  <option value="Chia sẻ">Chia sẻ</option>
-                </select>
-                <ChevronDown className="w-3 h-3 text-neutral-400 absolute right-1.5 top-2.5 pointer-events-none" />
-              </div>
+              <label className="text-[10px] text-neutral-500 dark:text-neutral-400 font-bold">Nút phụ</label>
+              <DarkSelect
+                value={customization.secondary_cta_text}
+                onChange={(val) =>
+                  onUpdate((prev) => ({
+                    ...prev,
+                    secondary_cta_text: val,
+                  }))
+                }
+                className="text-[11px]"
+                options={[
+                  { value: "Liên hệ ngay", label: "Liên hệ" },
+                  { value: "Xem giới thiệu", label: "Giới thiệu" },
+                  { value: "Chia sẻ", label: "Chia sẻ" },
+                ]}
+              />
             </div>
           </div>
         </div>
@@ -321,11 +323,21 @@ export function StoreCustomizationPanel({
             </div>
           )}
 
+          {saveError && (
+            <div role="alert" className="p-2 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-[11px] font-bold text-red-600 dark:text-red-400">
+              {saveError}
+            </div>
+          )}
+          {saveSuccessMsg && !saveError && (
+            <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+              ✓ Đã lưu thay đổi giao diện!
+            </div>
+          )}
           <button
             type="button"
             onClick={onSave}
             disabled={isSaving}
-            className="w-full py-2.5 rounded-xl bg-[#00B894] hover:bg-[#00a884] disabled:opacity-50 text-white font-bold text-xs transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-2.5 rounded-xl bg-[#00B894] hover:bg-[#00a884] disabled:opacity-60 disabled:cursor-not-allowed text-white font-bold text-xs transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
           >
             {isSaving ? (
               <span>Đang lưu...</span>
@@ -337,6 +349,7 @@ export function StoreCustomizationPanel({
             )}
           </button>
         </div>
+        </fieldset>
       </div>
     </aside>
   );

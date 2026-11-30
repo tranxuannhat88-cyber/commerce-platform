@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -19,6 +19,7 @@ import {
   Download,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
+import type { RequestRFQ } from "@/types";
 import { formatVND, formatDate, formatDateTime } from "@/lib/utils";
 import { QRModal } from "@/components/shared/qr-modal";
 import { CopyButton } from "@/components/shared/copy-button";
@@ -29,8 +30,43 @@ export default function PublicRequestPage() {
 
   const { requests } = useCommerceStore();
   const [showQR, setShowQR] = useState(false);
+  const [serverRequest, setServerRequest] = useState<RequestRFQ | null>(null);
+  const [isLoadingServer, setIsLoadingServer] = useState(true);
 
-  const request = requests.find((r) => r.request_number === requestNumber);
+  useEffect(() => {
+    let cancelled = false;
+    if (!requestNumber) {
+      setIsLoadingServer(false);
+      return;
+    }
+    setIsLoadingServer(true);
+    fetch(`/api/rfq/requests?request_number=${encodeURIComponent(requestNumber)}`, {
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.success && data.request) {
+          setServerRequest(data.request as RequestRFQ);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingServer(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [requestNumber]);
+
+  const request = serverRequest || requests.find((r) => r.request_number === requestNumber);
+
+  if (isLoadingServer && !request) {
+    return (
+      <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950 flex items-center justify-center p-6 text-center">
+        <p className="text-sm font-semibold text-neutral-500">Đang tải yêu cầu báo giá...</p>
+      </div>
+    );
+  }
 
   if (!request) {
     return (

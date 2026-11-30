@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef } from "react";
 import Link from "next/link";
 import {
   TrendingUp,
@@ -50,6 +50,11 @@ export default function DashboardPage() {
 
   const [selectedQR, setSelectedQR] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
   const [simulatingPaymentId, setSimulatingPaymentId] = useState<string | null>(null);
+  const [paymentActionError, setPaymentActionError] = useState<string | null>(null);
+
+  const isBuyerClaimedTransfer = (order: (typeof orders)[number]) =>
+    order.payment_claim?.status === "CLAIMED" ||
+    (order.metadata as Record<string, any> | undefined)?.payment_claim?.status === "CLAIMED";
 
   const pendingOrders = orders.filter((o) => o.order_status === "NEW" || o.order_status === "PREPARING");
   const lowStockItems = inventory.filter((i) => i.available <= i.minimum_stock);
@@ -70,17 +75,34 @@ export default function DashboardPage() {
       : `Tổ chức • ${currentContext.role || "Chủ doanh nghiệp"}`;
 
   // Interactive Webhook Simulator for Testing Acceptance Flow
-  const handleSimulateWebhook = (orderId: string) => {
+  const activeIdempotencyKeysRef = useRef<Record<string, string>>({});
+
+  const handleSimulateWebhook = async (orderId: string) => {
+    if (simulatingPaymentId === orderId) return;
     setSimulatingPaymentId(orderId);
-    setTimeout(() => {
-      confirmPayment(orderId);
+
+    if (!activeIdempotencyKeysRef.current[orderId]) {
+      activeIdempotencyKeysRef.current[orderId] = `IDEM-SIM-${orderId}-${Date.now()}`;
+    }
+    const currentKey = activeIdempotencyKeysRef.current[orderId];
+
+    try {
+      const res = await confirmPayment(orderId, currentKey, true);
+      if (res && res.success) {
+        delete activeIdempotencyKeysRef.current[orderId];
+        confetti({
+          particleCount: 100,
+          spread: 70,
+          origin: { y: 0.6 },
+        });
+      } else {
+        setPaymentActionError(res?.error || "Lỗi xử lý thanh toán trên máy chủ");
+      }
+    } catch (err: any) {
+      setPaymentActionError("Lỗi kết nối máy chủ: " + (err?.message || "Không xác định"));
+    } finally {
       setSimulatingPaymentId(null);
-      confetti({
-        particleCount: 100,
-        spread: 70,
-        origin: { y: 0.6 },
-      });
-    }, 800);
+    }
   };
 
   // 6 Quick Action items from Screen 02
@@ -253,6 +275,11 @@ export default function DashboardPage() {
           <p className="mt-1 text-[11px] text-neutral-500 truncate">
             Còn phải thu: <span className="font-semibold text-amber-600">{formatVND(financials.totalReceivable)}</span>
           </p>
+          {financials.reconciliationAmount > 0 && (
+            <p className="mt-1 text-[10px] font-bold text-amber-600 dark:text-amber-400 truncate">
+              Đơn hủy chờ đối soát: {formatVND(financials.reconciliationAmount)} ({financials.reconciliationOrdersCount} đơn)
+            </p>
+          )}
         </div>
 
         {/* Lãi gộp */}
@@ -269,6 +296,11 @@ export default function DashboardPage() {
           <p className="mt-1 text-[11px] text-neutral-500 truncate">
             Giá vốn: {formatVND(financials.totalCOGS)}
           </p>
+          {financials.hasUndeclaredCost && (
+            <p className="mt-1 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+              Chưa đủ dữ liệu giá vốn ({financials.missingCostOrdersCount} đơn chưa khai báo)
+            </p>
+          )}
         </div>
 
         {/* Lợi nhuận ước tính */}
@@ -285,6 +317,11 @@ export default function DashboardPage() {
           <p className="mt-1 text-[11px] text-neutral-500 truncate">
             Chi phí vận hành: {formatVND(financials.totalOperatingExpenses)}
           </p>
+          {financials.hasUndeclaredCost && (
+            <p className="mt-1 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+              Chưa đủ dữ liệu giá vốn ({financials.missingCostOrdersCount} đơn chưa khai báo)
+            </p>
+          )}
         </div>
       </div>
 
@@ -433,11 +470,17 @@ export default function DashboardPage() {
                     className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/70 dark:border-neutral-700 flex items-center justify-between gap-4"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={offer.image_url || "https://images.unsplash.com/photo-1585670270608-b4be4fbcf05d?w=100"}
-                        alt={offer.name}
-                        className="w-11 h-11 rounded-xl object-cover shrink-0 border border-neutral-200 dark:border-neutral-700"
-                      />
+                      {offer.image_url ? (
+                        <img
+                          src={offer.image_url}
+                          alt={offer.name}
+                          className="w-11 h-11 rounded-xl object-cover shrink-0 border border-neutral-200 dark:border-neutral-700"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-xl shrink-0 border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center">
+                          <Package className="w-5 h-5 text-neutral-400" />
+                        </div>
+                      )}
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
                           {offer.name}
@@ -481,10 +524,28 @@ export default function DashboardPage() {
               <p className="text-xs text-neutral-400 py-3 text-center">Không có đơn hàng nào chờ xử lý</p>
             ) : (
               <div className="space-y-2">
-                {pendingOrders.slice(0, 2).map((order) => (
+                {paymentActionError && (
+                  <div role="alert" className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[11px] font-semibold text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+                    <span>{paymentActionError}</span>
+                    <button type="button" onClick={() => setPaymentActionError(null)} className="cursor-pointer opacity-70 hover:opacity-100">✕</button>
+                  </div>
+                )}
+                {pendingOrders.slice(0, 2).map((order) => {
+                  const method = order.payment_snapshot?.method_type || order.payment?.payment_method;
+                  const isUnpaid =
+                    order.payment?.payment_status !== "PAID" &&
+                    order.payment_status !== "PAID" &&
+                    order.order_status !== "CANCELLED" &&
+                    order.shipping_status !== "QUOTING" &&
+                    ["UNPAID", "COD_PENDING"].includes(order.payment?.payment_status || order.payment_status || "UNPAID");
+                  const canConfirm =
+                    isUnpaid &&
+                    (!["VIETQR", "BANK_TRANSFER", "DEPOSIT"].includes(method || "VIETQR") ||
+                      isBuyerClaimedTransfer(order));
+                  return (
                   <div
                     key={order.id}
-                    className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 flex items-center justify-between text-xs"
+                    className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 flex items-center justify-between text-xs gap-2"
                   >
                     <div>
                       <span className="font-bold text-amber-900 dark:text-amber-200">
@@ -495,18 +556,32 @@ export default function DashboardPage() {
                       </span>
                     </div>
 
-                    {order.payment?.payment_status === "UNPAID" && (
+                    {canConfirm ? (
                       <button
-                        onClick={() => handleSimulateWebhook(order.id)}
+                        onClick={() => {
+                          setPaymentActionError(null);
+                          void handleSimulateWebhook(order.id);
+                        }}
                         disabled={simulatingPaymentId === order.id}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-xs cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-xs cursor-pointer shrink-0"
                       >
-                        <Zap className="w-3 h-3" />
-                        <span>{simulatingPaymentId === order.id ? "Đang xử lý..." : "Test Webhook Pay"}</span>
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>
+                          {simulatingPaymentId === order.id
+                            ? "Đang xử lý..."
+                            : method === "COD"
+                              ? "Thu COD"
+                              : "Xác nhận đã nhận"}
+                        </span>
                       </button>
-                    )}
+                    ) : isUnpaid ? (
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-neutral-200/80 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 shrink-0">
+                        Chờ khách CK
+                      </span>
+                    ) : null}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useMemo } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ResolvedPublicStoreData } from "@/lib/server/storefront-data-resolver";
 import { PublicStoreHeader } from "./public-store-header";
 import { PublicStoreHero } from "./public-store-hero";
@@ -49,8 +50,9 @@ export interface PublicStoreViewProps {
 }
 
 function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }: PublicStoreViewProps) {
+  const router = useRouter();
   const { store: clientStore, organization: clientOrg, products: clientProducts, offers: clientOffers, reviews: clientReviews, orders: clientOrders } = useCommerceStore();
-  const { addToCart, setIsCartOpen, totalItems, subtotal } = useCart();
+  const { addToCart, requireAuthForAction, setIsCartOpen, totalItems, subtotal } = useCart();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
@@ -60,13 +62,19 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
   const effectiveData: ResolvedPublicStoreData | null = useMemo(() => {
     if (initialData) return initialData;
 
-    // Fallback to client-side store if matches slug or is active
-    if (clientStore && (clientStore.slug === storeSlug || clientStore.id === storeSlug || storeSlug === "auto" || !initialData)) {
+    // Fallback to client-side store only inside live editor or when slug explicitly matches
+    if (
+      clientStore &&
+      (Boolean(customizationOverrides?.isEditable) ||
+        storeSlug === "auto" ||
+        clientStore.slug === storeSlug ||
+        clientStore.id === storeSlug)
+    ) {
       if (!clientStore.store_name && !clientStore.slug) return null;
 
       const isOrg = clientStore.owner_actor_type === "ORGANIZATION" || Boolean(clientOrg?.id);
       const activeProducts = (clientProducts || []).filter(
-        (p) => p.product_status !== "DISCONTINUED" && p.product_status !== "HIDDEN"
+        (p) => !["DISCONTINUED", "HIDDEN", "DRAFT", "ARCHIVED"].includes(p.product_status || "")
       );
       const activeOffers = (clientOffers || []).filter(
         (o) => o.status === "ACTIVE" && (o.visibility || "PUBLIC") === "PUBLIC"
@@ -133,7 +141,7 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
           phone: pubSettings?.show_business_phone !== false ? (pubSettings?.public_contact_phone || clientStore.phone || undefined) : undefined,
           email: pubSettings?.show_business_email !== false ? (pubSettings?.public_business_email || clientStore.email || undefined) : undefined,
           address: pubSettings?.show_full_address !== false ? (clientStore.address || undefined) : undefined,
-          zaloPhone: clientStore.phone || pubSettings?.public_contact_phone || undefined,
+          zaloPhone: pubSettings?.show_business_phone !== false ? (pubSettings?.public_contact_phone || clientStore.phone || undefined) : undefined,
           websiteUrl: pubSettings?.show_website !== false ? (pubSettings?.website_url || undefined) : undefined,
         },
         policies: {
@@ -197,6 +205,26 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
     return true;
   });
 
+  // Filter offers by category and searchQuery (so searching Menu/Offer names surfaces matching Offers)
+  const filteredOffers = activeOffers.filter((offer) => {
+    if (selectedCategory !== "ALL") {
+      const catNorm = selectedCategory.trim().toLowerCase();
+      const matchesCat =
+        (offer.category_id || "").trim().toLowerCase() === catNorm ||
+        Boolean(offer.items?.some((it) => (it.category || "").trim().toLowerCase() === catNorm));
+      if (!matchesCat) return false;
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      const matchName = (offer.name || "").toLowerCase().includes(q);
+      const matchShort = (offer.short_description || "").toLowerCase().includes(q);
+      const matchDesc = (offer.description || "").toLowerCase().includes(q);
+      const matchItem = Boolean(offer.items?.some((it) => (it.name || "").toLowerCase().includes(q)));
+      if (!matchName && !matchShort && !matchDesc && !matchItem) return false;
+    }
+    return true;
+  });
+
   const handleOpenSearch = () => {
     searchInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     const input = searchInputRef.current?.querySelector("input");
@@ -204,23 +232,58 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
   };
 
   const handleAddToCart = (p: Product) => {
-    const productOffer: Offer = {
-      id: p.id,
-      organization_id: store.organization_id || store.owner_actor_id || "org_default",
-      store_id: store.id || "store_default",
-      offer_type: "PRODUCT",
-      name: p.name,
-      slug: p.id,
-      price: p.price,
-      compare_at_price: p.compare_at_price,
-      image_url: p.image_url,
-      status: "ACTIVE",
-      inventory_tracking: false,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-    addToCart(productOffer, undefined, 1);
-    setIsCartOpen(true);
+    const activeSlug = store.slug || storeSlug || "auto";
+    const singleSimpleOffer = activeOffers.find(
+      (o) =>
+        o.status === "ACTIVE" &&
+        o.offer_structure !== "MENU_CATALOG" &&
+        !(o.items && o.items.length > 1) &&
+        !(o.variants && o.variants.length > 0) &&
+        (o.product_id === p.id || (o.items?.length === 1 && o.items[0].product_id === p.id))
+    );
+    if (singleSimpleOffer) {
+      addToCart(singleSimpleOffer, undefined, 1, store.store_name);
+      return;
+    }
+
+    const matchingOffer = activeOffers.find(
+      (o) =>
+        o.status === "ACTIVE" &&
+        (o.product_id === p.id ||
+          o.items?.some(
+            (it) =>
+              it.product_id === p.id ||
+              it.id === p.id ||
+              it.name.trim().toLowerCase() === p.name.trim().toLowerCase()
+          ))
+    );
+    if (!matchingOffer) return;
+
+    if (matchingOffer.is_combo) {
+      addToCart(matchingOffer, undefined, 1, store.store_name);
+      return;
+    }
+
+    const offerVariants =
+      matchingOffer.variants?.length
+        ? matchingOffer.variants
+        : matchingOffer.items?.length === 1 && matchingOffer.items[0].variants?.length
+        ? matchingOffer.items[0].variants
+        : undefined;
+    if (!matchingOffer.items || matchingOffer.items.length <= 1) {
+      addToCart(matchingOffer, offerVariants?.[0], 1, store.store_name);
+      return;
+    }
+
+    router.push(`/${activeSlug}/o/${matchingOffer.slug}`);
+  };
+
+  const handleBuyNow = async (_p: Product, targetOffer: Offer) => {
+    const activeSlug = store.slug || storeSlug || "auto";
+    const targetUrl = `/${activeSlug}/o/${targetOffer.slug}`;
+    await requireAuthForAction("BUY_NOW", targetUrl, () => {
+      router.push(targetUrl);
+    });
   };
 
   return (
@@ -276,10 +339,10 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
           </div>
         )}
 
-        {/* 5. ACTIVE OFFERS (Only when not searching or no category filter) */}
-        {visibleSections?.offers !== false && !searchQuery && selectedCategory === "ALL" && (
+        {/* 5. ACTIVE OFFERS (Filtered by searchQuery & selectedCategory) */}
+        {visibleSections?.offers !== false && filteredOffers.length > 0 && (
           <PublicStoreActiveOffers
-            offers={activeOffers}
+            offers={filteredOffers}
             storeSlug={store.slug || storeSlug || "auto"}
             brandColor={brandColor}
             accentColor={accentColor}
@@ -294,6 +357,7 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
             storeSlug={store.slug || storeSlug || "auto"}
             brandColor={brandColor}
             onAddToCart={handleAddToCart}
+            onBuyNow={handleBuyNow}
           />
         )}
 
@@ -361,7 +425,7 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
 
 export function PublicStoreView({ initialData, storeSlug, customizationOverrides }: PublicStoreViewProps) {
   return (
-    <CartProvider>
+    <CartProvider storeSlug={storeSlug} storeName={initialData?.store?.store_name}>
       <PublicStoreInnerView
         initialData={initialData}
         storeSlug={storeSlug}

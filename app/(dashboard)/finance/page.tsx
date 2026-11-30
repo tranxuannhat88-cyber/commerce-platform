@@ -1,5 +1,7 @@
 "use client";
 
+import { DarkSelect } from "@/components/shared/dark-select";
+
 import { useState } from "react";
 import {
   Wallet,
@@ -25,22 +27,36 @@ export default function FinancePage() {
   const [expCategory, setExpCategory] = useState<ExpenseCategory>("DELIVERY");
   const [expAmount, setExpAmount] = useState("");
   const [expDesc, setExpDesc] = useState("");
+  const [expError, setExpError] = useState<string | null>(null);
+  const [expSubmitting, setExpSubmitting] = useState(false);
 
-  const handleCreateExpense = (e: React.FormEvent) => {
+  const handleCreateExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!expAmount || !expDesc.trim()) return;
-
-    createExpense({
-      organization_id: "org-2k-tech",
-      category: expCategory,
-      amount: Number(expAmount),
-      paid_at: new Date().toISOString().split("T")[0],
-      description: expDesc.trim(),
-    });
-
-    setExpAmount("");
-    setExpDesc("");
-    setIsCreateExpOpen(false);
+    const parsedAmount = Number(expAmount);
+    if (!Number.isSafeInteger(parsedAmount) || parsedAmount <= 0 || !expDesc.trim()) {
+      setExpError("Vui lòng nhập số tiền nguyên dương và nội dung chi tiết.");
+      return;
+    }
+    setExpError(null);
+    setExpSubmitting(true);
+    try {
+      await createExpense({
+        organization_id: "",
+        category: expCategory,
+        amount: parsedAmount,
+        paid_at: new Date().toISOString().split("T")[0],
+        description: expDesc.trim(),
+      });
+      setExpAmount("");
+      setExpDesc("");
+      setIsCreateExpOpen(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Không thể lưu chi phí.";
+      setExpError(msg);
+      alert(msg);
+    } finally {
+      setExpSubmitting(false);
+    }
   };
 
   return (
@@ -49,10 +65,10 @@ export default function FinancePage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl md:text-2xl font-black text-neutral-900 dark:text-neutral-100">
-            Thu – Chi & Sổ Cái Tài Chính (Ledger)
+            Thu – Chi & Sổ Cái Tài Chính
           </h2>
-          <p className="text-xs text-neutral-500 mt-0.5">
-            Sổ cái giao dịch bất biến (Append-only) & Báo cáo Lợi nhuận gộp, Giá vốn, Chi phí vận hành
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+            Sổ cái giao dịch bất biến & Báo cáo Lợi nhuận gộp, Giá vốn, Chi phí vận hành
           </p>
         </div>
 
@@ -65,41 +81,85 @@ export default function FinancePage() {
         </button>
       </div>
 
+      {/* Cash & Receivable Summary Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-medium">Tiền Đã Thu</span>
+          <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-1">
+            {formatVND(financials.totalCashReceived)}
+          </p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-medium">Còn Phải Thu</span>
+          <p className="text-lg font-black text-amber-600 dark:text-amber-400 mt-1">
+            {formatVND(financials.totalReceivable)}
+          </p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-medium">Đơn Hủy Chờ Đối Soát</span>
+          <p className="text-lg font-black text-rose-600 dark:text-rose-400 mt-1">
+            {formatVND(financials.reconciliationAmount)}
+          </p>
+          {financials.reconciliationOrdersCount > 0 && (
+            <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400 mt-1">
+              {financials.reconciliationOrdersCount} đơn hủy đã ghi nhận thu
+            </p>
+          )}
+        </div>
+      </div>
+
       {/* Financial Breakdown Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
-          <span className="text-[11px] text-neutral-500 font-medium">Doanh Số (Sales)</span>
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-medium">Doanh Số</span>
           <p className="text-lg font-black text-neutral-900 dark:text-neutral-100 mt-1">
             {formatVND(financials.totalSales)}
           </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
-          <span className="text-[11px] text-neutral-500 font-medium">Giá Vốn (COGS)</span>
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-medium">Giá Vốn</span>
           <p className="text-lg font-black text-red-600 dark:text-red-400 mt-1">
             {formatVND(financials.totalCOGS)}
           </p>
+          {financials.hasUndeclaredCost && (
+            <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-1">
+              Chưa đủ dữ liệu giá vốn ({financials.missingCostOrdersCount} đơn chưa khai báo)
+            </p>
+          )}
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
-          <span className="text-[11px] text-neutral-500 font-medium">Lãi Gộp (Gross)</span>
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-medium">Lãi Gộp</span>
           <p className="text-lg font-black text-purple-600 dark:text-purple-400 mt-1">
             {formatVND(financials.grossProfit)}
           </p>
+          {financials.hasUndeclaredCost && (
+            <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-1">
+              Chưa đủ dữ liệu giá vốn ({financials.missingCostOrdersCount} đơn chưa khai báo)
+            </p>
+          )}
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
-          <span className="text-[11px] text-neutral-500 font-medium">Chi Phí Vận Hành</span>
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-medium">Chi Phí Vận Hành</span>
           <p className="text-lg font-black text-amber-600 dark:text-amber-400 mt-1">
             {formatVND(financials.totalOperatingExpenses)}
           </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 col-span-2 lg:col-span-1">
-          <span className="text-[11px] text-neutral-500 font-medium">Lợi Nhuận Ước Tính</span>
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-medium">Lợi Nhuận Ước Tính</span>
           <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-1">
             {formatVND(financials.estimatedNetProfit)}
           </p>
+          {financials.hasUndeclaredCost && (
+            <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-1">
+              Chưa đủ dữ liệu giá vốn ({financials.missingCostOrdersCount} đơn chưa khai báo)
+            </p>
+          )}
         </div>
       </div>
 
@@ -221,19 +281,19 @@ export default function FinancePage() {
                 <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
                   Danh mục chi phí *
                 </label>
-                <select
+                <DarkSelect
                   value={expCategory}
-                  onChange={(e) => setExpCategory(e.target.value as ExpenseCategory)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
-                >
-                  <option value="DELIVERY">Vận chuyển / Thuê xe giao hàng</option>
-                  <option value="MARKETING">Marketing & Quảng cáo</option>
-                  <option value="RENT">Thuê mặt bằng / Xưởng</option>
-                  <option value="UTILITIES">Điện, Nước, Internet</option>
-                  <option value="LABOR">Nhân công / Thuê ngoài</option>
-                  <option value="MATERIALS">Mua vật tư phụ / Dụng cụ</option>
-                  <option value="OTHER">Chi phí khác</option>
-                </select>
+                  options={[
+                    { value: "DELIVERY", label: "Vận chuyển / Thuê xe giao hàng" },
+                    { value: "MARKETING", label: "Marketing & Quảng cáo" },
+                    { value: "RENT", label: "Thuê mặt bằng / Xưởng" },
+                    { value: "UTILITIES", label: "Điện, Nước, Internet" },
+                    { value: "LABOR", label: "Nhân công / Thuê ngoài" },
+                    { value: "MATERIALS", label: "Mua vật tư phụ / Dụng cụ" },
+                    { value: "OTHER", label: "Chi phí khác" },
+                  ]}
+                  onChange={(val) => setExpCategory(val as ExpenseCategory)}
+                />
               </div>
 
               <div>
@@ -260,9 +320,15 @@ export default function FinancePage() {
                   placeholder="Ghi rõ mục đích chi phí..."
                   value={expDesc}
                   onChange={(e) => setExpDesc(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 resize-none"
                 />
               </div>
+
+              {expError && (
+                <div role="alert" className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs font-bold text-red-600 dark:text-red-400">
+                  {expError}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-3 pt-3">
                 <button
@@ -274,9 +340,10 @@ export default function FinancePage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 text-xs font-bold text-white bg-neutral-900 dark:bg-neutral-100 dark:text-neutral-900 rounded-xl shadow-md cursor-pointer"
+                  disabled={expSubmitting}
+                  className="px-5 py-2.5 text-xs font-bold text-white bg-neutral-900 dark:bg-neutral-100 dark:text-neutral-900 rounded-xl shadow-md cursor-pointer disabled:opacity-50"
                 >
-                  Lưu & Ghi Sổ Cái
+                  {expSubmitting ? "Đang lưu..." : "Lưu & Ghi Sổ Cái"}
                 </button>
               </div>
             </form>

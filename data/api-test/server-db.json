@@ -1,0 +1,150 @@
+{
+  "stores": [
+    {
+      "shipping_settings": {
+        "enable_quote_later": true,
+        "shipping_enabled": true,
+        "enable_store_pickup": true
+      },
+      "owner_actor_type": "ORGANIZATION",
+      "organization_id": "org_local_test",
+      "id": "store_local_test",
+      "slug": "local-test-shop",
+      "store_name": "Local test shop",
+      "owner_actor_id": "actor_local_seller",
+      "is_active": true,
+      "payment_settings": {
+        "enable_cod": true,
+        "enable_bank_transfer": false
+      }
+    }
+  ],
+  "offers": [
+    {
+      "price": 100,
+      "name": "Test physical item",
+      "organization_id": "org_local_test",
+      "store_slug": "local-test-shop",
+      "slug": "test-physical",
+      "inventory_tracking": true,
+      "store_id": "store_local_test",
+      "status": "ACTIVE",
+      "created_at": "2026-11-17T00:00:00Z",
+      "id": "offer_local_single",
+      "product_id": "product_local_single",
+      "updated_at": "2026-11-17T00:00:00Z",
+      "offer_type": "PRODUCT"
+    },
+    {
+      "price": 120,
+      "name": "Test variant item",
+      "organization_id": "org_local_test",
+      "store_slug": "local-test-shop",
+      "slug": "test-variant",
+      "variants": [
+        {
+          "product_variant_id": "pvar_local_blue",
+          "price": 120,
+          "id": "ov-blue",
+          "name": "Blue"
+        }
+      ],
+      "inventory_tracking": true,
+      "store_id": "store_local_test",
+      "status": "ACTIVE",
+      "created_at": "2026-11-17T00:00:00Z",
+      "id": "offer_local_variant",
+      "product_id": "product_local_variant",
+      "updated_at": "2026-11-17T00:00:00Z",
+      "offer_type": "PRODUCT"
+    },
+    {
+      "updated_at": "2026-11-17T00:00:00Z",
+      "store_slug": "local-test-shop",
+      "created_at": "2026-11-17T00:00:00Z",
+      "organization_id": "org_local_test",
+      "id": "offer_local_service",
+      "store_id": "store_local_test",
+      "slug": "local-service",
+      "status": "ACTIVE",
+      "name": "Local service",
+      "offer_type": "SERVICE",
+      "price": 300,
+      "inventory_tracking": false
+    }
+  ],
+  "products": [
+    {
+      "available_quantity": 12,
+      "on_hand_quantity": 12,
+      "created_at": "2026-11-17T00:00:00Z",
+      "organization_id": "org_local_test",
+      "id": "product_local_single",
+      "store_id": "store_local_test",
+      "reserved_quantity": 0,
+      "updated_at": "2026-11-17T00:00:00Z",
+      "warehouse_id": "warehouse_local_default",
+      "name": "Local tracked item",
+      "price": 100,
+      "inventory_tracking": true,
+      "is_available": true,
+      "availability_status": "IN_STOCK"
+    },
+    {
+      "price": 120,
+      "name": "Local variant item",
+      "organization_id": "org_local_test",
+      "reserved_quantity": 0,
+      "variants": [
+        {
+          "available_quantity": 6,
+          "id": "pvar_local_blue",
+          "name": "Blue",
+          "on_hand_quantity": 6,
+          "inventory_tracking": true,
+          "reserved_quantity": 0,
+          "price": 120,
+          "is_available": true,
+          "availability_status": "IN_STOCK"
+        }
+      ],
+      "inventory_tracking": true,
+      "store_id": "store_local_test",
+      "on_hand_quantity": 6,
+      "warehouse_id": "warehouse_local_default",
+      "id": "product_local_variant",
+      "updated_at": "2026-11-17T00:00:00Z",
+      "available_quantity": 6,
+      "created_at": "2026-11-17T00:00:00Z",
+      "is_available": true,
+      "availability_status": "IN_STOCK"
+    }
+  ],
+  "paymentAccounts": [],
+  "orders": [],
+  "organizations": [
+    {
+      "created_at": "2026-11-17T00:00:00Z",
+      "id": "org_local_test",
+      "name": "Local test org",
+      "updated_at": "2026-11-17T00:00:00Z"
+    }
+  ],
+  "template_licenses": [],
+  "sellerProfiles": {},
+  "reviews": [],
+  "reviewReports": [],
+  "actorReviewStats": {},
+  "guestIdentities": [],
+  "reviewInvitations": [],
+  "mediaAssets": [],
+  "ledger": [],
+  "idempotency_records": {},
+  "last_updated_at": "2026-11-17T08:19:36.502Z",
+  "local_fixture_id": "hinex-f02-f03-f10-v25",
+  "revision": 0,
+  "inventoryMovements": [],
+  "quotations": [],
+  "requests": [],
+  "expenses": []
+}

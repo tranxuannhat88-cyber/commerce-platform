@@ -260,6 +260,9 @@ export interface StorePublicSettings {
   show_active_offers: boolean;
   show_policies: boolean;
   show_reputation: boolean;
+  province?: string;
+  latitude?: number;
+  longitude?: number;
   created_at?: string;
   updated_at?: string;
 }
@@ -409,8 +412,9 @@ export interface Product {
   image_url?: string;
   gallery?: string[];
   attachments?: OfferAttachment[];
-  variants?: OfferVariant[];
+  variants?: ProductVariant[];
   product_status?: ProductStatus;
+  warehouse_id?: string;
   inventory_tracking?: boolean;
   availability_status?: AvailabilityStatus;
   low_stock_threshold?: number;
@@ -433,7 +437,20 @@ export interface OfferVariant {
   barcode?: string;
   weight?: number;
   attributes?: Record<string, string>;
+  product_variant_id?: string;
+  available_quantity?: number;
+  availability_status?: AvailabilityStatus;
+  is_available?: boolean;
+  inventory_tracking?: boolean;
   created_at: string;
+}
+
+export interface ProductVariant extends OfferVariant {
+  inventory_tracking?: boolean;
+  on_hand_quantity?: number;
+  reserved_quantity?: number;
+  available_quantity?: number;
+  is_available?: boolean;
 }
 
 export type OfferStructure = 'SINGLE' | 'MULTI_ITEMS' | 'MENU_CATALOG';
@@ -450,6 +467,9 @@ export interface OfferItem {
   gallery?: string[];
   attachments?: OfferAttachment[];
   variants?: OfferVariant[];
+  offer_type?: OfferType;
+  product_id?: string;
+  bundle_quantity?: number;
   category?: string;
   product_status?: ProductStatus;
   availability_status?: AvailabilityStatus;
@@ -471,6 +491,7 @@ export interface Offer {
   organization_id: string;
   store_id: string;
   store_slug?: string;
+  product_id?: string;
   offer_type: OfferType;
   offer_structure?: OfferStructure;
   name: string;
@@ -487,6 +508,7 @@ export interface Offer {
   availability_status?: AvailabilityStatus;
   low_stock_threshold?: number;
   available_quantity?: number;
+  is_available?: boolean;
   out_of_stock_visibility?: OutOfStockVisibility;
   category_id?: string;
   collection_id?: string;
@@ -499,6 +521,10 @@ export interface Offer {
   service_unit?: string;
   variants?: OfferVariant[];
   items?: OfferItem[];
+  is_combo?: boolean;
+  combo_original_total?: number;
+  combo_discount_percent?: number;
+  combo_discount_mode?: 'NONE' | 'PERCENT' | 'FIXED_PRICE';
   payment_settings?: {
     bank_bin?: string;
     bank_name?: string;
@@ -604,6 +630,10 @@ export interface QuotationItem {
   unit_price: number;
   total_price: number;
   note?: string;
+  offer_type?: OfferType;
+  product_id?: string;
+  product_variant_id?: string;
+  offer_id?: string;
 }
 
 export interface Quotation {
@@ -615,6 +645,7 @@ export interface Quotation {
   buyer_user_id?: string;
   seller_organization_id?: string;
   seller_user_id?: string;
+  store_id?: string;
   guest_seller_name?: string;
   guest_company_name?: string;
   guest_phone?: string;
@@ -665,9 +696,30 @@ export interface OrderItem {
   variant_name?: string;
   unit_price: number;
   cost_price: number;
+  cost_price_declared?: boolean;
   quantity: number;
   total_price: number;
   metadata?: Record<string, unknown>;
+}
+
+export interface OrderPaymentClaim {
+  status: 'NONE' | 'CLAIMED';
+  claimed_at?: string;
+  claimed_by_user_id?: string;
+  note?: string;
+}
+
+export interface ReplacementPaymentInstruction {
+  payment_account_id?: string;
+  bank_bin?: string;
+  bank_name: string;
+  account_number: string;
+  account_holder: string;
+  qr_image_url?: string;
+  transfer_content: string;
+  reason: string;
+  created_at: string;
+  created_by_user_id: string;
 }
 
 export interface Order {
@@ -677,6 +729,7 @@ export interface Order {
   order_number: string;
   source_type: OrderSource;
   source_id?: string;
+  buyer_user_id?: string;
   customer_id?: string;
   customer_name: string;
   customer_phone: string;
@@ -707,9 +760,12 @@ export interface Order {
   shipping_status?: ShippingStatus;
   shipping_snapshot?: OrderShippingSnapshot;
   payment_snapshot?: OrderPaymentSnapshot;
+  payment_claim?: OrderPaymentClaim;
   fulfillment_snapshot?: OrderFulfillmentSnapshot;
   customer_notes?: string;
   internal_notes?: string;
+  version?: number;
+  metadata?: Record<string, unknown>;
   items?: OrderItem[];
   payment?: Payment;
   created_at: string;
@@ -844,6 +900,8 @@ export interface Payment {
   currency: string;
   provider: string;
   provider_reference?: string;
+  amount_paid?: number;
+  is_simulation?: boolean;
   qr_code_url?: string;
   paid_at?: string;
   created_at: string;
@@ -885,7 +943,7 @@ export interface InventoryItem {
   updated_at: string;
 }
 
-export type MovementType = 'OPENING' | 'PURCHASE' | 'SALE' | 'RETURN' | 'DAMAGED' | 'ADJUSTMENT' | 'STOCKTAKE';
+export type MovementType = 'OPENING' | 'PURCHASE' | 'SALE' | 'RETURN' | 'DAMAGED' | 'ADJUSTMENT' | 'STOCKTAKE' | 'RESERVATION' | 'RESERVATION_RELEASE';
 
 export interface InventoryMovement {
   id: string;
@@ -901,6 +959,10 @@ export interface InventoryMovement {
   note?: string;
   created_by?: string;
   created_at: string;
+  product_id?: string;
+  product_variant_id?: string;
+  warehouse_id?: string;
+  business_event_key?: string;
 }
 
 export type LedgerEntryType = 'ORDER_CREATED' | 'PAYMENT_RECEIVED' | 'REFUND' | 'EXPENSE_LOGGED' | 'DELIVERY_FEE' | 'PLATFORM_FEE';
@@ -910,6 +972,8 @@ export interface LedgerEntry {
   id: string;
   organization_id: string;
   entry_type: LedgerEntryType;
+  is_simulation?: boolean;
+  idempotency_key?: string;
   direction: LedgerDirection;
   amount: number;
   reference_type: string;
@@ -1282,6 +1346,8 @@ export const DEFAULT_COVER_POSITION: CoverPositionSettings = {
 export interface StoreCustomizationSettings {
   brand_color?: string;
   accent_color?: string;
+  primary_cta_text?: string;
+  secondary_cta_text?: string;
   hero_title?: string;
   hero_subtitle?: string;
   hero_banner_url?: string;

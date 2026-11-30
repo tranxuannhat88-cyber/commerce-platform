@@ -1,4 +1,4 @@
-import {
+import type {
   Store,
   ShippingMethod,
   ShippingZone,
@@ -6,6 +6,7 @@ import {
   FulfillmentType,
   OrderShippingSnapshot,
 } from '@/types';
+import { isFreeShippingThresholdEnabled } from '../services/fulfillment-service.ts';
 
 export interface ShippingOption {
   method_id: string;
@@ -99,7 +100,7 @@ export class ShippingCalculationService {
       let fixedFeeDistanceKm = store.fulfillment_settings?.fixed_fee_distance_km ?? 0;
       let freeThreshold = store.fulfillment_settings?.free_shipping_threshold ?? store.shipping_settings?.free_shipping_threshold ?? 500000;
       let freeDistanceKm = store.fulfillment_settings?.free_distance_km ?? 0;
-      let methodType: import('@/types').ShippingMethodType = (store.fulfillment_settings?.fee_rule_type as any) || 'FREE_THRESHOLD';
+      let methodType: import('@/types').ShippingMethodType = (store.fulfillment_settings?.fee_rule_type as any) || 'FIXED';
 
       // 1. Offer Fulfillment Override takes highest priority
       if (offer_fulfillment_override && offer_fulfillment_override.mode === 'OFFER_OVERRIDE') {
@@ -119,8 +120,12 @@ export class ShippingCalculationService {
           if (off.fixed_fee_distance_km) {
             fixedFeeDistanceKm = off.fixed_fee_distance_km;
           }
-          if (off.enable_free_threshold && off.free_shipping_threshold) {
-            freeThreshold = off.free_shipping_threshold;
+          if (isFreeShippingThresholdEnabled({
+            enable_free_threshold: off.enable_free_threshold,
+            fee_rule_type: off.fee_rule_type,
+            free_shipping_threshold: off.free_shipping_threshold,
+          })) {
+            freeThreshold = off.free_shipping_threshold!;
             methodType = 'FREE_THRESHOLD';
           } else if (off.enable_fixed_fee !== false) {
             methodType = 'FIXED';
@@ -132,14 +137,27 @@ export class ShippingCalculationService {
         }
       } else if (store.advanced_fulfillment_settings || store.fulfillment_settings) {
         const set = store.advanced_fulfillment_settings || store.fulfillment_settings;
+        if (set?.fee_rule_type === 'FREE') {
+          defaultFixedFee = 0;
+          freeThreshold = 0;
+          methodType = 'FREE';
+        } else if (set?.fee_rule_type === 'QUOTE_LATER') {
+          defaultFixedFee = 0;
+          freeThreshold = 0;
+          methodType = 'QUOTE_LATER';
+        } else {
         if (set?.enable_fixed_fee !== false && set?.fixed_fee !== undefined) {
           defaultFixedFee = set.fixed_fee;
         }
         if (set?.fixed_fee_distance_km) {
           fixedFeeDistanceKm = set.fixed_fee_distance_km;
         }
-        if (set?.enable_free_threshold && set?.free_shipping_threshold) {
-          freeThreshold = set.free_shipping_threshold;
+        if (isFreeShippingThresholdEnabled({
+          enable_free_threshold: set?.enable_free_threshold,
+          fee_rule_type: set?.fee_rule_type,
+          free_shipping_threshold: set?.free_shipping_threshold,
+        })) {
+          freeThreshold = set!.free_shipping_threshold!;
           methodType = 'FREE_THRESHOLD';
         } else if (set?.enable_fixed_fee !== false) {
           methodType = 'FIXED';
@@ -147,6 +165,7 @@ export class ShippingCalculationService {
         }
         if (set?.enable_free_distance && set?.free_distance_km) {
           freeDistanceKm = set.free_distance_km;
+        }
         }
       }
 
@@ -192,7 +211,12 @@ export class ShippingCalculationService {
         });
       }
 
-      if (store.shipping_settings?.enable_quote_later) {
+      if (
+        store.shipping_settings?.enable_quote_later ||
+        store.advanced_fulfillment_settings?.enabled_methods?.includes('SHIPPING_QUOTE_LATER') ||
+        (offer_fulfillment_override?.mode === 'OFFER_OVERRIDE' &&
+          offer_fulfillment_override.enabled_methods?.includes('SHIPPING_QUOTE_LATER'))
+      ) {
         methods.push({
           id: 'sm-quote-later',
           organization_id: store.organization_id || store.owner_actor_id || store.id,

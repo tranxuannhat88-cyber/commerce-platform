@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light dark;
   --background: #F8FAFC;
   --foreground: #172033;
 
@@ -18,6 +19,19 @@
   --hinex-text-dark: #172033;
   --hinex-text-muted: #64748B;
   --hinex-border: #E5E7EB;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #0A0A0A;
+    --foreground: #F5F5F5;
+    --hinex-surface: #171717;
+    --hinex-bg-soft: #0A0A0A;
+    --hinex-text-dark: #F5F5F5;
+    --hinex-text-muted: #A3A3A3;
+    --hinex-border: #262626;
+  }
 }
 
 @theme inline {
@@ -41,11 +55,37 @@
   --color-hinex-border: #E5E7EB;
 }
 
-body {
-  background: var(--hinex-bg-soft);
-  color: var(--hinex-text-dark);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  -webkit-font-smoothing: antialiased;
+@layer base {
+  body {
+    background: var(--hinex-bg-soft);
+    color: var(--hinex-text-dark);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: #2563eb;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    select,
+    input,
+    textarea {
+      color-scheme: dark;
+    }
+
+    select option,
+    select optgroup {
+      background-color: #171717;
+      color: #f5f5f5;
+    }
+
+    select option:checked {
+      background-color: #2563eb;
+      color: #ffffff;
+    }
+  }
 }
 
 /* Custom scrollbar for desktop */
@@ -62,4 +102,13 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
+}
+
+@media (prefers-color-scheme: dark) {
+  ::-webkit-scrollbar-thumb {
+    background: #3f3f46;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #52525b;
+  }
 }

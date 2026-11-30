@@ -27,6 +27,7 @@ import { formatVND } from "@/lib/utils";
 import { BillingPeriod, BillingPlanCode, BillingOrder } from "@/lib/billing/types";
 import { BILLING_PLANS, BILLING_CONFIG } from "@/lib/billing/plans-config";
 import { BILLING_ADDONS } from "@/lib/billing/addons-config";
+import { isPlanAtLeast } from "@/lib/billing/billing-service";
 import { useCommerceStore } from "@/lib/db/store";
 import { UnifiedAuthModal } from "@/components/auth/unified-auth-modal";
 import { CopyButton } from "@/components/shared/copy-button";
@@ -39,6 +40,7 @@ function CheckoutContent() {
   const initialPlanCode = (searchParams.get("plan") as BillingPlanCode) || "PRO";
   const initialPeriod = (searchParams.get("period") as BillingPeriod) || "MONTHLY";
   const initialAddonCode = searchParams.get("addon") || null;
+  const orderIdParam = searchParams.get("orderId") || null;
 
   const {
     currentUser,
@@ -46,6 +48,7 @@ function CheckoutContent() {
     organization,
     currentContext,
     subscription,
+    billingOrders,
     createBillingOrder,
     confirmBillingOrder,
   } = useCommerceStore();
@@ -66,16 +69,57 @@ function CheckoutContent() {
   const [appliedPromo, setAppliedPromo] = useState<string | null>(null);
   const [promoDiscount, setPromoDiscount] = useState(0);
 
-  // Auth modal
+  // Auth modal & server session check
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [serverAuthUser, setServerAuthUser] = useState<{
+    id: string;
+    full_name?: string;
+    personal_actor_id?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.success || !data?.user) return;
+        setServerAuthUser({
+          id: data.user.id,
+          full_name: data.user.full_name,
+          personal_actor_id: data.user.personal_actor_id,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Active Order & Payment state
   const [activeOrder, setActiveOrder] = useState<BillingOrder | null>(null);
   const [isPaidSuccess, setIsPaidSuccess] = useState(false);
   const [isSimulatingPayment, setIsSimulatingPayment] = useState(false);
+  const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!orderIdParam || activeOrder) return;
+    const found = billingOrders.find((o) => o.id === orderIdParam);
+    if (found) {
+      setActiveOrder(found);
+    }
+  }, [orderIdParam, billingOrders, activeOrder]);
 
   const selectedPlan = BILLING_PLANS[selectedPlanCode] || BILLING_PLANS.PRO;
   const isFreePlan = selectedPlanCode === "FREE";
+  const isEnterprisePlan = selectedPlanCode === "ENTERPRISE";
+  const effectivePlanForAddons: BillingPlanCode = isFreePlan
+    ? subscription?.plan_code || "FREE"
+    : selectedPlanCode;
+  const checkoutAddons = BILLING_ADDONS.filter(
+    (a) =>
+      ["TX_100", "TX_500", "TX_1000", "USER_1", "STORE_1"].includes(a.code) ||
+      a.code === initialAddonCode
+  );
 
   // Calculations
   const planPrice = isFreePlan ? 0 : selectedPlan.prices[billingPeriod].amount;
@@ -103,9 +147,18 @@ function CheckoutContent() {
   };
 
   const handleCreatePayment = () => {
-    // If not logged in, trigger auth
-    if (!currentUser) {
-      setShowAuthModal(true);
+    setCheckoutNotice(null);
+    if (isEnterprisePlan) {
+      setCheckoutNotice("Gói Enterprise vui lòng liên hệ tư vấn tại trang Bảng giá.");
+      return;
+    }
+    const effectiveUser = currentUser || serverAuthUser;
+    // If not logged in, redirect to real /login page
+    if (!effectiveUser) {
+      if (typeof window !== "undefined") {
+        const nextUrl = `${window.location.pathname}${window.location.search}`;
+        window.location.href = `/login?next=${encodeURIComponent(nextUrl)}`;
+      }
       return;
     }
 
@@ -114,16 +167,27 @@ function CheckoutContent() {
       quantity: 1,
     }));
 
-    const isOrg = targetActorType === "ORGANIZATION";
-    const targetActorId = isOrg ? organization.id : personalActor.id;
-    const targetActorName = isOrg ? organization.name : (currentUser.full_name || personalActor.display_name);
+    for (const sel of addonSelections) {
+      const catalogAddon = BILLING_ADDONS.find((a) => a.code === sel.addonCode);
+      if (catalogAddon?.min_plan_required && !isPlanAtLeast(effectivePlanForAddons, catalogAddon.min_plan_required)) {
+        setCheckoutNotice(
+          `Add-on ${catalogAddon.name} yêu cầu gói tối thiểu ${catalogAddon.min_plan_required} (hiện tại: ${effectivePlanForAddons}).`
+        );
+        return;
+      }
+    }
 
+    const isOrg = targetActorType === "ORGANIZATION";
+    const targetActorId = isOrg ? organization.id : (serverAuthUser?.personal_actor_id || personalActor.id);
+    const targetActorName = isOrg ? organization.name : (effectiveUser.full_name || personalActor.display_name);
+
+    const isAddonOnly = isFreePlan && addonSelections.length > 0;
     const order = createBillingOrder({
       actorId: targetActorId,
       actorType: targetActorType,
       actorName: targetActorName,
-      orderType: isFreePlan ? "PLAN_CHANGE" : "NEW_SUBSCRIPTION",
-      planCode: selectedPlanCode,
+      orderType: isAddonOnly ? "ADDON_PURCHASE" : isFreePlan ? "PLAN_CHANGE" : "NEW_SUBSCRIPTION",
+      planCode: isAddonOnly ? undefined : selectedPlanCode,
       billingPeriod,
       addonSelections,
       promoCode: appliedPromo || undefined,
@@ -132,23 +196,32 @@ function CheckoutContent() {
     setActiveOrder(order);
 
     // If 0 VND (FREE or 100% coupon), it's immediately activated
-    if (order.total_amount === 0) {
+    if (order.total_amount === 0 && order.status === "PAID") {
       setIsPaidSuccess(true);
       confetti({ particleCount: 120, spread: 70, origin: { y: 0.6 } });
     }
   };
 
-  // Simulate Instant Webhook Payment
-  const handleSimulateWebhook = () => {
+  // Authoritative payment confirmation check against server
+  const handleSimulateWebhook = async () => {
     if (!activeOrder) return;
+    setCheckoutNotice(null);
     setIsSimulatingPayment(true);
-
-    setTimeout(() => {
-      confirmBillingOrder(activeOrder.id);
+    try {
+      const res = await Promise.resolve(confirmBillingOrder(activeOrder.id)) as { ok?: boolean; error?: string } | undefined;
+      if (res && res.ok) {
+        setActiveOrder((prev) => (prev ? { ...prev, status: "PAID" } : null));
+        setIsPaidSuccess(true);
+        confetti({ particleCount: 150, spread: 80, origin: { y: 0.6 } });
+      } else {
+        setCheckoutNotice(
+          res?.error ||
+            "Đơn thanh toán đang ở trạng thái PENDING và cần PLATFORM_ADMIN đối soát xác nhận PAID trên hệ thống."
+        );
+      }
+    } finally {
       setIsSimulatingPayment(false);
-      setIsPaidSuccess(true);
-      confetti({ particleCount: 150, spread: 80, origin: { y: 0.6 } });
-    }, 1200);
+    }
   };
 
   const toggleAddon = (code: string) => {
@@ -283,16 +356,27 @@ function CheckoutContent() {
                     </div>
 
                     <div className="space-y-2">
-                      {BILLING_ADDONS.slice(0, 3).map((addon) => {
+                      {checkoutAddons.map((addon) => {
                         const isSelected = selectedAddonCodes.includes(addon.code);
+                        const isEligible = isPlanAtLeast(effectivePlanForAddons, addon.min_plan_required);
                         return (
                           <div
                             key={addon.id}
-                            onClick={() => toggleAddon(addon.code)}
-                            className={`p-3 rounded-2xl border flex items-center justify-between gap-3 text-xs transition-all cursor-pointer ${
-                              isSelected
-                                ? "border-blue-600 bg-blue-50/40 dark:bg-blue-950/20"
-                                : "border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50"
+                            onClick={() => {
+                              if (!isEligible && !isSelected) {
+                                setCheckoutNotice(
+                                  `Add-on ${addon.name} yêu cầu gói tối thiểu ${addon.min_plan_required}.`
+                                );
+                                return;
+                              }
+                              toggleAddon(addon.code);
+                            }}
+                            className={`p-3 rounded-2xl border flex items-center justify-between gap-3 text-xs transition-all ${
+                              !isEligible
+                                ? "border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/40 opacity-65 cursor-not-allowed"
+                                : isSelected
+                                  ? "border-blue-600 bg-blue-50/40 dark:bg-blue-950/20 cursor-pointer"
+                                  : "border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 cursor-pointer"
                             }`}
                           >
                             <div className="flex items-center gap-2.5">
@@ -306,9 +390,16 @@ function CheckoutContent() {
                                 {isSelected && <Check className="w-3 h-3" />}
                               </div>
                               <div>
-                                <p className="font-bold text-neutral-900 dark:text-neutral-100">
-                                  {addon.name}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="font-bold text-neutral-900 dark:text-neutral-100">
+                                    {addon.name}
+                                  </p>
+                                  {addon.min_plan_required && addon.min_plan_required !== "FREE" && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-[9px] font-bold">
+                                      Từ {addon.min_plan_required}
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-[10px] text-neutral-400">{addon.description}</p>
                               </div>
                             </div>
@@ -382,14 +473,30 @@ function CheckoutContent() {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleCreatePayment}
-                    className="w-full py-3.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-98 text-white font-black text-xs shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer min-h-[44px]"
-                  >
-                    <span>{isFreePlan ? "KÍCH HOẠT GÓI MIỄN PHÍ" : "TIẾP TỤC THANH TOÁN VIETQR"}</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                  {isEnterprisePlan ? (
+                    <Link
+                      href="/pricing"
+                      className="w-full py-3.5 px-4 rounded-2xl bg-neutral-900 hover:bg-neutral-800 text-white font-black text-xs flex items-center justify-center gap-2 transition-all min-h-[44px]"
+                    >
+                      <span>GÓI ENTERPRISE — LIÊN HỆ TƯ VẤN</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleCreatePayment}
+                      className="w-full py-3.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-98 text-white font-black text-xs shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer min-h-[44px]"
+                    >
+                      <span>{totalAmount === 0 ? "KÍCH HOẠT GÓI MIỄN PHÍ" : "TIẾP TỤC THANH TOÁN VIETQR"}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  {checkoutNotice && (
+                    <p role="alert" className="text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 p-3 rounded-xl border border-amber-200 dark:border-amber-800">
+                      {checkoutNotice}
+                    </p>
+                  )}
 
                   <p className="text-[10px] text-neutral-400 text-center leading-relaxed">
                     Bằng việc tiếp tục, bạn đồng ý với Điều khoản dịch vụ & Chính sách kích hoạt của Commerce Platform.
@@ -509,31 +616,35 @@ function CheckoutContent() {
               </div>
             </div>
 
-            {/* Simulated Webhook for Public Testing */}
+            {/* Payment verification guidance */}
             <div className="space-y-3 pt-2">
-              <button
-                type="button"
-                onClick={handleSimulateWebhook}
-                disabled={isSimulatingPayment}
-                className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer min-h-[44px]"
+              {checkoutNotice && (
+                <div role="alert" className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-200">
+                  {checkoutNotice}
+                </div>
+              )}
+              <div className="p-3.5 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 text-xs text-blue-800 dark:text-blue-200 flex items-start gap-2.5">
+                <Clock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Chờ đối soát thanh toán</p>
+                  <p className="text-[11px] opacity-90 mt-0.5">
+                    Sau khi chuyển khoản đúng số tiền và nội dung trên, hệ thống sẽ đối soát và kích hoạt gói dịch vụ tự động. Bạn có thể kiểm tra trạng thái tại mục Quản lý gói dịch vụ.
+                  </p>
+                </div>
+              </div>
+
+              <Link
+                href="/settings/billing"
+                className="w-full py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 transition-all min-h-[44px]"
               >
-                {isSimulatingPayment ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>ĐANG ĐỐI SOÁT WEBHOOK...</span>
-                  </>
-                ) : (
-                  <>
-                    <Zap className="w-4 h-4" />
-                    <span>⚡ MÔ PHỎNG WEBHOOK THANH TOÁN (PUBLIC TEST)</span>
-                  </>
-                )}
-              </button>
+                <span>Xem trạng thái gói dịch vụ</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
 
               <button
                 type="button"
                 onClick={() => setActiveOrder(null)}
-                className="w-full py-2.5 text-xs text-neutral-400 hover:text-neutral-600 text-center"
+                className="w-full py-2.5 text-xs text-neutral-400 hover:text-neutral-600 text-center cursor-pointer"
               >
                 ← Thay đổi gói hoặc phương thức
               </button>

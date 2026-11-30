@@ -117,8 +117,11 @@ export function OfferHeader({
   const storeSlug = store.slug && store.slug !== "auto" ? store.slug : "store";
 
   // 4. Offer Type Label Resolution
-  const isCatalog = offer.offer_structure === "MENU_CATALOG" || (offer.items && offer.items.length > 0);
-  const offerTypeLabel = isCatalog
+  const isCombo = Boolean(offer.is_combo && offer.items && offer.items.length > 0);
+  const isCatalog = !isCombo && (offer.offer_structure === "MENU_CATALOG" || (offer.items && offer.items.length > 0));
+  const offerTypeLabel = isCombo
+    ? "COMBO TRỌN GÓI"
+    : isCatalog
     ? "DANH MỤC & BẢNG GIÁ"
     : offer.offer_type === "SERVICE"
     ? "DỊCH VỤ"
@@ -293,6 +296,12 @@ export function OfferHeader({
             >
               {offerTypeLabel}
             </span>
+
+            {isCombo && (offer.combo_discount_percent || 0) > 0 && (
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-black bg-rose-600 text-white shadow-xs">
+                GIẢM {offer.combo_discount_percent}%
+              </span>
+            )}
 
             {isExpired && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-xs font-bold border border-rose-200 dark:border-rose-900">

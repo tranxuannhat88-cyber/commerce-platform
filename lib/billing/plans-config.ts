@@ -1,4 +1,4 @@
-import { BillingPlan, BillingPlanCode } from "./types";
+import type { BillingPlan, BillingPlanCode } from "./types.ts";
 
 export const BILLING_CONFIG = {
   CURRENT_MODE: "TEST_PAYMENT" as const, // 'DISABLED' | 'DISPLAY_ONLY' | 'TEST_PAYMENT' | 'LIVE_PAYMENT'
@@ -11,7 +11,9 @@ export const BILLING_CONFIG = {
     ACCOUNT_NUMBER: "0988123456888",
     ACCOUNT_NAME: "CONG TY CONG NGHE COMMERCE PLATFORM",
   },
-  GRACE_PERIOD_DAYS: 7,
+  GRACE_PERIOD_DAYS: 5,
+  PENDING_ORDER_EXPIRY_DAYS: 14,
+  SOFT_LOCK_ENABLED: false,
 };
 
 export const BILLING_PLANS: Record<BillingPlanCode, BillingPlan> = {

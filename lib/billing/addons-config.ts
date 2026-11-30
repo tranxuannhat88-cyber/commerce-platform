@@ -1,4 +1,4 @@
-import { BillingAddon } from "./types";
+import type { BillingAddon } from "./types.ts";
 
 export const BILLING_ADDONS: BillingAddon[] = [
   // 1. Transaction Add-ons (Usage / Billing-cycle allowance)
@@ -12,7 +12,7 @@ export const BILLING_ADDONS: BillingAddon[] = [
     display_value: "+100 Giao dịch",
     price: 39000,
     billing_cycle: "ONE_TIME",
-    min_plan_required: "STARTER",
+    min_plan_required: "FREE",
     is_active: true,
     description: "Bổ sung 100 lượt giao dịch xử lý đơn hàng trong chu kỳ hiện tại.",
   },
@@ -26,7 +26,7 @@ export const BILLING_ADDONS: BillingAddon[] = [
     display_value: "+500 Giao dịch",
     price: 99000,
     billing_cycle: "ONE_TIME",
-    min_plan_required: "STARTER",
+    min_plan_required: "FREE",
     is_active: true,
     description: "Bổ sung 500 lượt giao dịch xử lý đơn hàng trong chu kỳ hiện tại.",
   },
@@ -40,7 +40,7 @@ export const BILLING_ADDONS: BillingAddon[] = [
     display_value: "+1.000 Giao dịch",
     price: 169000,
     billing_cycle: "ONE_TIME",
-    min_plan_required: "STARTER",
+    min_plan_required: "FREE",
     is_active: true,
     description: "Bổ sung 1.000 lượt giao dịch xử lý đơn hàng trong chu kỳ hiện tại.",
   },
@@ -54,7 +54,7 @@ export const BILLING_ADDONS: BillingAddon[] = [
     display_value: "+5.000 Giao dịch",
     price: 499000,
     billing_cycle: "ONE_TIME",
-    min_plan_required: "STARTER",
+    min_plan_required: "FREE",
     is_active: true,
     description: "Bổ sung 5.000 lượt giao dịch xử lý đơn hàng trong chu kỳ hiện tại.",
   },

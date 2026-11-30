@@ -12,6 +12,7 @@ interface PublicStoreProductGridProps {
   storeSlug: string;
   brandColor?: string;
   onAddToCart?: (product: Product) => void;
+  onBuyNow?: (product: Product, offer: Offer) => void;
 }
 
 export function PublicStoreProductGrid({
@@ -20,6 +21,7 @@ export function PublicStoreProductGrid({
   storeSlug,
   brandColor = "#00A88F",
   onAddToCart,
+  onBuyNow,
 }: PublicStoreProductGridProps) {
   if (!products || products.length === 0) {
     return (
@@ -59,8 +61,15 @@ export function PublicStoreProductGrid({
             (product.gallery && product.gallery.length > 0 ? product.gallery[0] : null);
 
           // Find if this product is part of any active offer
-          const matchingOffer = offers.find((o) =>
-            o.items?.some((it) => it.name.trim().toLowerCase() === product.name.trim().toLowerCase() || it.id === product.id)
+          const matchingOffer = offers.find(
+            (o) =>
+              o.product_id === product.id ||
+              o.items?.some(
+                (it) =>
+                  it.product_id === product.id ||
+                  it.id === product.id ||
+                  it.name.trim().toLowerCase() === product.name.trim().toLowerCase()
+              )
           );
 
           const isOutOfStock = product.availability_status === "OUT_OF_STOCK" || product.is_available === false;
@@ -153,20 +162,36 @@ export function PublicStoreProductGrid({
               {/* Action Button */}
               <div className="p-3 sm:p-4 pt-0">
                 {matchingOffer ? (
-                  <Link
-                    href={`/${storeSlug}/o/${matchingOffer.slug}`}
-                    className="w-full py-2 px-3 rounded-xl bg-neutral-100 hover:bg-[#E6F7F4] dark:bg-neutral-800 dark:hover:bg-teal-950/40 text-neutral-800 dark:text-neutral-200 hover:text-[#007C73] dark:hover:text-[#00D1C2] font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 transition-all text-center"
-                  >
-                    <span>Xem trong Offer</span>
-                  </Link>
-                ) : onAddToCart && !isOutOfStock && product.price > 0 ? (
-                  <button
-                    onClick={() => onAddToCart(product)}
-                    className="w-full py-2 px-3 rounded-xl bg-[#00A88F] hover:bg-[#007C73] active:scale-95 text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Đặt mua</span>
-                  </button>
+                  <div className="flex flex-col sm:flex-row gap-1.5">
+                    {onBuyNow ? (
+                      <button
+                        type="button"
+                        onClick={() => onBuyNow(product, matchingOffer)}
+                        style={{ backgroundColor: brandColor }}
+                        className="flex-1 py-2 px-2.5 rounded-xl text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-all hover:opacity-90 cursor-pointer shadow-2xs whitespace-nowrap"
+                      >
+                        <span>Mua ngay</span>
+                      </button>
+                    ) : (
+                      <Link
+                        href={`/${storeSlug}/o/${matchingOffer.slug}`}
+                        style={{ backgroundColor: brandColor }}
+                        className="flex-1 py-2 px-2.5 rounded-xl text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-all hover:opacity-90 text-center shadow-2xs whitespace-nowrap"
+                      >
+                        <span>Mua ngay</span>
+                      </Link>
+                    )}
+                    {!isOutOfStock && product.price > 0 && onAddToCart && (
+                      <button
+                        type="button"
+                        onClick={() => onAddToCart(product)}
+                        className="flex-1 py-2 px-2.5 rounded-xl bg-neutral-100 hover:bg-[#E6F7F4] dark:bg-neutral-800 dark:hover:bg-teal-950/40 text-neutral-800 dark:text-neutral-200 hover:text-[#007C73] dark:hover:text-[#00D1C2] border border-neutral-200/80 dark:border-neutral-700 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap"
+                      >
+                        <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                        <span>Thêm vào giỏ hàng</span>
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <a
                     href="#contact"
