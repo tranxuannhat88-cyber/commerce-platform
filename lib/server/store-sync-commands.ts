@@ -38,19 +38,32 @@ export function syncStoreWithPaymentAccounts(
 ) {
   const { store, paymentAccounts, replace_payment_accounts, sellerProfile } = body;
   const now = new Date().toISOString();
-  const actorAlreadyHasStore = db.stores.some(
-    (row) => row.owner_actor_id === actor.actor_id || row.organization_id === actor.actor_id
-  );
+  const isOrganizationStore = store.owner_actor_type === "ORGANIZATION";
+  const requestedOrgId =
+    isOrganizationStore && typeof store.organization_id === "string" && store.organization_id.trim()
+      ? store.organization_id.trim()
+      : "";
+  const targetScopeHasStore = isOrganizationStore && requestedOrgId
+    ? db.stores.some(
+        (row) =>
+          row.owner_actor_type === "ORGANIZATION" &&
+          row.organization_id === requestedOrgId
+      )
+    : db.stores.some(
+        (row) =>
+          row.owner_actor_type !== "ORGANIZATION" &&
+          (row.owner_actor_id === actor.actor_id || row.organization_id === actor.actor_id)
+      );
   const sanitizedIncomingId =
-    store.id === "store_actor_empty" && !actorAlreadyHasStore ? "" : store.id || "";
+    store.id === "store_actor_empty" && !targetScopeHasStore ? "" : store.id || "";
   let index = sanitizedIncomingId
     ? db.stores.findIndex((row) => row.id === sanitizedIncomingId)
     : -1;
   let existing: Store;
 
   if (index < 0) {
-    if (actorAlreadyHasStore) {
-      throw new CommandError("STORE_NOT_FOUND", "Local seller store is not provisioned in the fixture.", 404);
+    if (targetScopeHasStore) {
+      throw new CommandError("STORE_NOT_FOUND", "Không tìm thấy cửa hàng tương ứng trong tài khoản này.", 404);
     }
 
     const trimmedName = String(store.store_name || "").trim();
@@ -69,12 +82,14 @@ export function syncStoreWithPaymentAccounts(
     const newStoreId =
       sanitizedIncomingId && sanitizedIncomingId.trim()
         ? sanitizedIncomingId.trim()
-        : `store_${actor.actor_id}`;
+        : isOrganizationStore && requestedOrgId
+          ? `store_${requestedOrgId}`
+          : `store_${actor.actor_id}`;
     existing = {
       id: newStoreId,
       owner_actor_id: actor.actor_id,
-      owner_actor_type: store.owner_actor_type === "ORGANIZATION" ? "ORGANIZATION" : "PERSONAL",
-      organization_id: actor.actor_id,
+      owner_actor_type: isOrganizationStore ? "ORGANIZATION" : "PERSONAL",
+      organization_id: isOrganizationStore && requestedOrgId ? requestedOrgId : actor.actor_id,
       store_name: trimmedName,
       slug: normalizedSlug,
       is_active: true,
