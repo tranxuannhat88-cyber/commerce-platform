@@ -302,10 +302,15 @@ export default function FinancePage() {
                 </label>
                 <input
                   type="number"
+                  min="1"
+                  step="1"
                   required
                   placeholder="350000"
                   value={expAmount}
-                  onChange={(e) => setExpAmount(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (["-", "+", "e", "E", ".", ","].includes(e.key)) e.preventDefault();
+                  }}
+                  onChange={(e) => setExpAmount(e.target.value.replace(/[^0-9]/g, ""))}
                   className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 focus:ring-2 focus:ring-blue-500"
                 />
               </div>

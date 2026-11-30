@@ -265,7 +265,7 @@ export default function QuickQuotationPage() {
                   </div>
                   <div className="w-44">
                     <label className="block text-[10px] text-neutral-400 font-bold mb-0.5">Đơn giá chào (VNĐ / {item.unit}) *</label>
-                    <input type="number" min="0" step="1" required placeholder="165000" value={linePrices[item.id] || ""} onChange={(e) => setLinePrices((previous) => ({ ...previous, [item.id]: e.target.value }))} className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-bold focus:ring-2 focus:ring-emerald-500" />
+                    <input type="number" min="0" step="1" required placeholder="165000" value={linePrices[item.id] || ""} onKeyDown={(e) => { if (["-", "+", "e", "E"].includes(e.key)) e.preventDefault(); }} onChange={(e) => setLinePrices((previous) => ({ ...previous, [item.id]: e.target.value.replace(/[^0-9]/g, "") }))} className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-bold focus:ring-2 focus:ring-emerald-500" />
                   </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

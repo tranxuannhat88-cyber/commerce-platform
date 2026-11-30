@@ -388,9 +388,17 @@ export default function BuyerRequestsPage() {
                         />
                         <input
                           type="number"
+                          min="1"
+                          step="1"
                           placeholder="Số lượng"
                           value={item.quantity}
-                          onChange={(e) => handleUpdateItemField(idx, "quantity", e.target.value)}
+                          onKeyDown={(e) => {
+                            if (["-", "+", "e", "E"].includes(e.key)) e.preventDefault();
+                          }}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/[^0-9]/g, "");
+                            handleUpdateItemField(idx, "quantity", raw);
+                          }}
                           className="w-20 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 text-xs font-bold text-neutral-900 dark:text-neutral-100"
                         />
                         <input
@@ -484,9 +492,23 @@ export default function BuyerRequestsPage() {
                   </label>
                   <input
                     type="number"
+                    min="1"
+                    max="365"
+                    step="1"
                     value={formDeadlineDays}
-                    onChange={(e) => setFormDeadlineDays(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700"
+                    onKeyDown={(e) => {
+                      if (["-", "+", "e", "E", ".", ","].includes(e.key)) e.preventDefault();
+                    }}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^0-9]/g, "");
+                      if (!raw) {
+                        setFormDeadlineDays("");
+                        return;
+                      }
+                      const num = Math.min(365, Math.max(1, Number(raw)));
+                      setFormDeadlineDays(String(num));
+                    }}
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
                   />
                 </div>
               </div>
