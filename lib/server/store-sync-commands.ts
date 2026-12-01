@@ -43,22 +43,32 @@ export function syncStoreWithPaymentAccounts(
     isOrganizationStore && typeof store.organization_id === "string" && store.organization_id.trim()
       ? store.organization_id.trim()
       : "";
-  const targetScopeHasStore = isOrganizationStore && requestedOrgId
-    ? db.stores.some(
+  const targetScopeIndex = isOrganizationStore && requestedOrgId
+    ? db.stores.findIndex(
         (row) =>
           row.owner_actor_type === "ORGANIZATION" &&
           row.organization_id === requestedOrgId
       )
-    : db.stores.some(
+    : db.stores.findIndex(
         (row) =>
           row.owner_actor_type !== "ORGANIZATION" &&
           (row.owner_actor_id === actor.actor_id || row.organization_id === actor.actor_id)
       );
+  const targetScopeHasStore = targetScopeIndex >= 0;
+  const incomingId = String(store.id || "").trim();
+  const isFallbackClientId =
+    !incomingId ||
+    incomingId === "store_actor_empty" ||
+    incomingId === `store_${actor.actor_id}` ||
+    Boolean(isOrganizationStore && requestedOrgId && incomingId === `store_${requestedOrgId}`);
   const sanitizedIncomingId =
-    store.id === "store_actor_empty" && !targetScopeHasStore ? "" : store.id || "";
+    incomingId === "store_actor_empty" && !targetScopeHasStore ? "" : incomingId;
   let index = sanitizedIncomingId
     ? db.stores.findIndex((row) => row.id === sanitizedIncomingId)
     : -1;
+  if (index < 0 && targetScopeHasStore && isFallbackClientId) {
+    index = targetScopeIndex;
+  }
   let existing: Store;
 
   if (index < 0) {
@@ -125,7 +135,8 @@ export function syncStoreWithPaymentAccounts(
     if (!normalizedSlug) {
       throw new CommandError("INVALID_STORE_SLUG", "Đường dẫn trang cửa hàng (/s/...) không được để trống.", 400);
     }
-    if (existing.slug && normalizedSlug !== existing.slug.toLowerCase()) {
+    const hasLockedSlug = Boolean(existing.slug && existing.slug.trim() && existing.slug.trim().toLowerCase() !== "auto");
+    if (hasLockedSlug && normalizedSlug !== existing.slug.toLowerCase()) {
       throw new CommandError(
         "STORE_SLUG_LOCKED",
         "Đường dẫn trang cửa hàng đã được cố định sau khi tạo và không thể thay đổi.",
@@ -142,7 +153,7 @@ export function syncStoreWithPaymentAccounts(
         409
       );
     }
-    resolvedSlug = existing.slug || normalizedSlug;
+    resolvedSlug = hasLockedSlug ? existing.slug : normalizedSlug;
   }
 
   let savedStore: Store = {

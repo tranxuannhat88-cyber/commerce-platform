@@ -196,7 +196,9 @@ export default function StoreSettingsPage() {
     }
   }, [store, isDirty]);
 
-  const isSlugLocked = Boolean(store.slug && store.slug.trim());
+  const isSlugLocked = Boolean(
+    store.slug && store.slug.trim() && store.slug.trim().toLowerCase() !== "auto"
+  );
 
   const triggerFieldError = (field: "storeName" | "slug", message: string) => {
     setActiveTab("INFO");

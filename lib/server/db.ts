@@ -453,7 +453,9 @@ export class ServerDbManager {
       const db = this.getDb();
       return (db.stores || []).some(
         (s) =>
-          (s.owner_actor_id === actorId || s.organization_id === actorId) &&
+          ((s.owner_actor_type === "ORGANIZATION" && s.organization_id === actorId) ||
+            (s.owner_actor_type !== "ORGANIZATION" &&
+              (s.owner_actor_id === actorId || s.organization_id === actorId))) &&
           Boolean(s.slug && s.slug !== "auto")
       );
     }

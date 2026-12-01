@@ -11,8 +11,23 @@ export async function GET(req: NextRequest) {
   try {
     const db = await ServerDbManager.getScopedDbAsync(actor.actor_id);
 
-    // Primary store & seller
-    const store = db.stores.find((s) => (s.owner_actor_id === actor.actor_id || s.organization_id === actor.actor_id) && s.slug && s.slug !== "auto") || null;
+    // Primary store & seller: isolate ORGANIZATION vs PERSONAL scope so an owner's Org store never shadows their Personal store
+    const isOrgContext = db.stores.some(
+      (s) => s.owner_actor_type === "ORGANIZATION" && s.organization_id === actor.actor_id
+    );
+    const ownedStores = isOrgContext
+      ? db.stores.filter(
+          (s) => s.owner_actor_type === "ORGANIZATION" && s.organization_id === actor.actor_id
+        )
+      : db.stores.filter(
+          (s) =>
+            s.owner_actor_type !== "ORGANIZATION" &&
+            (s.owner_actor_id === actor.actor_id || s.organization_id === actor.actor_id)
+        );
+    const store =
+      ownedStores.find((s) => s.slug && s.slug !== "auto") ||
+      ownedStores[0] ||
+      null;
     if (!store) {
       const paymentAccounts = (db.paymentAccounts || []).filter((pa) => pa.actor_id === actor.actor_id);
       const sellerProfile = db.sellerProfiles?.[actor.actor_id] || null;

@@ -517,7 +517,10 @@ export async function readRevisionFromPg(client: SqlTxClient): Promise<number> {
 export async function checkActorHasStorePg(client: SqlTxClient, actorId: string): Promise<boolean> {
   const res = await client.query(
     `SELECT 1 FROM stores
-     WHERE (owner_actor_id = $1 OR organization_id = $1)
+     WHERE (
+       (owner_actor_type = 'ORGANIZATION' AND organization_id = $1)
+       OR (COALESCE(owner_actor_type, 'PERSONAL') <> 'ORGANIZATION' AND (owner_actor_id = $1 OR organization_id = $1))
+     )
        AND slug IS NOT NULL AND slug <> '' AND slug <> 'auto'
      LIMIT 1`,
     [actorId]
@@ -651,8 +654,8 @@ export async function loadServerDbFromPg(
         WITH target_stores AS (
           SELECT id, owner_actor_id, organization_id
           FROM stores
-          WHERE (owner_actor_id = $1 OR organization_id = $1)
-            AND slug IS NOT NULL AND slug <> '' AND slug <> 'auto'
+          WHERE (owner_actor_type = 'ORGANIZATION' AND organization_id = $1)
+             OR (COALESCE(owner_actor_type, 'PERSONAL') <> 'ORGANIZATION' AND (owner_actor_id = $1 OR organization_id = $1))
         ),
         actor_ids AS (
           SELECT $1::text AS id

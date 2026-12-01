@@ -401,6 +401,48 @@ test("syncStoreWithPaymentAccounts creates a new store when seller has none, val
   );
 });
 
+test("syncStoreWithPaymentAccounts maps fallback store_<actor_id> to existing personal store with legacy id and auto/empty slug", () => {
+  const legacyDb: any = {
+    stores: [
+      {
+        id: "store_legacy_999",
+        owner_actor_id: seller.actor_id,
+        owner_actor_type: "PERSONAL",
+        organization_id: seller.actor_id,
+        store_name: "",
+        slug: "auto",
+        is_active: true,
+        created_at: "2026-01-01T00:00:00.000Z",
+        updated_at: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+    paymentAccounts: [],
+    offers: [],
+  };
+
+  const saved = syncStoreWithPaymentAccounts(legacyDb, seller, {
+    store: {
+      id: `store_${seller.actor_id}`,
+      owner_actor_type: "PERSONAL",
+      store_name: "ABC",
+      slug: "abc",
+    },
+  });
+  assert.equal(legacyDb.stores.length, 1);
+  assert.equal(saved.store.id, "store_legacy_999");
+  assert.equal(saved.store.store_name, "ABC");
+  assert.equal(saved.store.slug, "abc");
+
+  // Once real slug is set, changing slug is still locked
+  assert.throws(
+    () =>
+      syncStoreWithPaymentAccounts(legacyDb, seller, {
+        store: { id: "store_legacy_999", slug: "xyz" },
+      }),
+    (err: any) => err instanceof CommandError && err.code === "STORE_SLUG_LOCKED" && err.status === 400
+  );
+});
+
 test("recordPayment settles COD_PENDING order to PAID once and replays idempotently without duplicate ledger", () => {
   const db: any = makeCoreDb();
   restockProduct(db, seller, { product_id: "prod_a", quantity: 5, client_operation_id: "rs-cod-1" });
