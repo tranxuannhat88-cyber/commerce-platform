@@ -174,7 +174,7 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
         </h2>
         <p className="text-base sm:text-lg text-neutral-600 dark:text-neutral-300 leading-relaxed max-w-lg mt-3 mb-7">
           {isEditorPreview
-            ? "Hãy tạo cửa hàng và chọn đường dẫn (/s/...) để bắt đầu tùy chỉnh giao diện và đăng bán sản phẩm."
+            ? "Hãy tạo cửa hàng để bắt đầu tùy chỉnh giao diện và đăng bán sản phẩm."
             : "Đường dẫn cửa hàng này không tồn tại hoặc đã được thay đổi. Vui lòng kiểm tra lại đường link."}
         </p>
         <Link
