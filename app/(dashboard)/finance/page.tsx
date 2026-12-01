@@ -77,7 +77,7 @@ export default function FinancePage() {
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-xs font-bold shadow-md cursor-pointer hover:bg-neutral-800"
         >
           <Plus className="w-4 h-4" />
-          <span>+ Ghi Khoản Chi Mới</span>
+          <span>Ghi Khoản Chi Mới</span>
         </button>
       </div>
 

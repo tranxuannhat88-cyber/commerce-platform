@@ -223,7 +223,7 @@ export default function SettingsPage() {
     });
 
   return (
-    <div className="space-y-6 max-w-4xl pb-20">
+    <div className="max-w-5xl mx-auto space-y-6 pb-20">
       {/* Title */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -247,7 +247,7 @@ export default function SettingsPage() {
             className="px-4 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-100 dark:hover:bg-white text-white dark:text-neutral-900 font-bold text-xs shadow-md transition-all flex items-center gap-1.5 cursor-pointer self-start"
           >
             <Plus className="w-4 h-4 text-blue-500" />
-            <span>+ Tạo Tổ Chức Mới</span>
+            <span>Tạo Tổ Chức Mới</span>
           </button>
         )}
       </div>
@@ -435,8 +435,8 @@ export default function SettingsPage() {
                 onClick={() => setShowCreateOrgModal(true)}
                 className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 cursor-pointer"
               >
-                <Building2 className="w-3.5 h-3.5" />
-                <span>+ Tạo Tổ Chức Để Phân Quyền</span>
+                <Plus className="w-4 h-4" />
+                <span>Tạo Tổ Chức Để Phân Quyền</span>
               </button>
             </div>
           </div>

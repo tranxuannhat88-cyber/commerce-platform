@@ -300,7 +300,7 @@ export default function BuyerStoresPage() {
           {/* Province Select */}
           <div className="md:col-span-4">
             <label className="block text-[11px] font-bold text-neutral-500 dark:text-neutral-400 mb-1">
-              Vị trí của bạn (Tỉnh / Thành phố)
+              Tỉnh / Thành phố
             </label>
             <DarkSelect
               value={selectedProvince}
@@ -315,7 +315,7 @@ export default function BuyerStoresPage() {
           {/* GPS Button */}
           <div className="md:col-span-4">
             <span className="block text-[11px] font-bold text-neutral-500 dark:text-neutral-400 mb-1">
-              Hoặc tự động lấy vị trí (quét {SCAN_RADIUS_KM} km)
+              Vị trí của bạn
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -362,18 +362,6 @@ export default function BuyerStoresPage() {
           </div>
         </div>
 
-        {/* Active Location Status */}
-        {(gpsCoords || selectedProvinceName) && (
-          <div className="flex items-center gap-2 text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 px-3 py-2 rounded-xl">
-            <MapPin className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {gpsCoords
-                ? `Đang quét cửa hàng trong bán kính ${SCAN_RADIUS_KM} km quanh ${gpsCoords.label || selectedProvinceName || "vị trí hiện tại của bạn"}.`
-                : `Đang quét cửa hàng tại ${selectedProvinceName} và lân cận trong bán kính ${SCAN_RADIUS_KM} km.`}
-            </span>
-          </div>
-        )}
-
         {locationError && (
           <div
             role="alert"
@@ -417,9 +405,6 @@ export default function BuyerStoresPage() {
             <p className="text-xs font-bold text-neutral-700 dark:text-neutral-300">
               Bạn chưa có đơn hàng nào từ các cửa hàng trên HINEX
             </p>
-            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-              Sau khi đặt mua hàng tại bất kỳ cửa hàng nào, cửa hàng đó sẽ tự động hiển thị ở đây để bạn mua lại nhanh.
-            </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -449,7 +434,7 @@ export default function BuyerStoresPage() {
               Chọn vị trí của bạn để quét cửa hàng gần đây
             </p>
             <p className="text-xs text-neutral-500 dark:text-neutral-400 max-w-md mx-auto">
-              Hãy chọn <strong>Tỉnh / Thành phố</strong> hoặc bấm <strong>Quét vị trí hiện tại (15 km)</strong> ở khung phía trên để xem các cửa hàng gần khu vực của bạn.
+              Hãy chọn <strong>Tỉnh / Thành phố</strong> hoặc bấm <strong>Lấy vị trí</strong> ở khung phía trên để xem các cửa hàng gần khu vực của bạn.
             </p>
           </div>
         ) : loading ? (
@@ -465,7 +450,7 @@ export default function BuyerStoresPage() {
           <div className="p-6 rounded-2xl bg-white dark:bg-neutral-900 border border-dashed border-neutral-300 dark:border-neutral-800 text-center space-y-1.5">
             <MapPin className="w-8 h-8 text-neutral-400 mx-auto opacity-60" />
             <p className="text-xs font-bold text-neutral-700 dark:text-neutral-300">
-              Chưa tìm thấy cửa hàng nào trong bán kính {SCAN_RADIUS_KM} km tại khu vực đã chọn
+              Chưa có cửa hàng nào gần bạn
             </p>
             <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
               Thử chọn Tỉnh / Thành phố khác hoặc xóa từ khóa tìm kiếm để xem thêm.

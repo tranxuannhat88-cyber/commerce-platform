@@ -371,7 +371,7 @@ export default function BuyerRequestsPage() {
                     className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-xs cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>+ Thêm hạng mục</span>
+                    <span>Thêm hạng mục</span>
                   </button>
                 </div>
 

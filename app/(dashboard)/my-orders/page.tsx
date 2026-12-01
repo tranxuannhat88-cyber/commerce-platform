@@ -5,6 +5,8 @@ import Link from "next/link";
 import { ArrowRight, Loader2, Package, ShoppingBag, Store } from "lucide-react";
 import { formatDateTime, formatVND } from "@/lib/utils";
 import type { BuyerOrderView } from "@/lib/server/buyer-order-serializer";
+import { useCommerceStore } from "@/lib/db/store";
+import { hasConfiguredStore } from "@/components/shared/store-required-notice";
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   NEW: { label: "Chờ xác nhận", cls: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300" },
@@ -16,6 +18,8 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 };
 
 export default function MyOrdersPage() {
+  const { store } = useCommerceStore();
+  const storeReady = hasConfiguredStore(store);
   const [orders, setOrders] = useState<BuyerOrderView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -57,11 +61,11 @@ export default function MyOrdersPage() {
         </div>
 
         <Link
-          href="/store-settings"
+          href={storeReady ? "/my-store" : "/store-settings"}
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-xs font-bold text-neutral-800 dark:text-neutral-100 transition-colors"
         >
           <Store className="w-4 h-4 text-[#00A88F]" />
-          <span>Mở cửa hàng bán hàng</span>
+          <span>{storeReady ? "Quản lý cửa hàng" : "Mở cửa hàng"}</span>
         </Link>
       </div>
 
@@ -83,7 +87,7 @@ export default function MyOrdersPage() {
             Bạn chưa có đơn hàng nào
           </p>
           <p className="text-xs text-neutral-500 max-w-sm mx-auto">
-            Khi bạn đặt hàng từ bất kỳ cửa hàng Hinex nào bằng tài khoản này, đơn hàng sẽ tự động hiển thị tại đây.
+            Khi bạn đặt hàng từ bất kỳ cửa hàng Hinex nào bằng tài khoản này, đơn hàng sẽ được hiển thị tại đây.
           </p>
         </div>
       ) : (

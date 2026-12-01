@@ -115,32 +115,36 @@ export default function BuyerQuotationsPage() {
           </button>
         </div>
       )}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        <span className="text-xs font-bold text-neutral-500 shrink-0">Lọc theo Yêu cầu:</span>
-        <button
-          onClick={() => setSelectedRequestId("ALL")}
-          className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-            selectedRequestId === "ALL"
-              ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
-              : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400"
-          }`}
-        >
-          Tất cả yêu cầu ({quotations.length})
-        </button>
-        {requests.map((r) => (
+      {requests.length > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <span className="text-xs font-bold text-neutral-500 shrink-0">Lọc theo Yêu cầu:</span>
           <button
-            key={r.id}
-            onClick={() => setSelectedRequestId(r.id)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-              selectedRequestId === r.id
+            type="button"
+            onClick={() => setSelectedRequestId("ALL")}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+              selectedRequestId === "ALL"
                 ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
-                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400"
+                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200"
             }`}
           >
-            {r.request_number}: {r.title.slice(0, 25)}...
+            Tất cả yêu cầu ({quotations.length})
           </button>
-        ))}
-      </div>
+          {requests.map((r) => (
+            <button
+              type="button"
+              key={r.id}
+              onClick={() => setSelectedRequestId(r.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                selectedRequestId === r.id
+                  ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
+                  : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200"
+              }`}
+            >
+              {r.request_number}: {r.title.slice(0, 25)}...
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Comparison Table */}
       <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden shadow-xs">

@@ -23,6 +23,7 @@ import {
 import { clearSharedAuthState, useCommerceStore } from "@/lib/db/store";
 import { useCart } from "@/components/storefront/cart-drawer";
 import { QRModal } from "@/components/shared/qr-modal";
+import { hasConfiguredStore, StoreRequiredModal } from "@/components/shared/store-required-notice";
 import { AppUrlService } from "@/lib/services/url";
 import {
   isNotificationSoundEnabled,
@@ -40,6 +41,8 @@ export function DashboardHeader() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [showStoreQR, setShowStoreQR] = useState(false);
+  const [storeRequiredPrompt, setStoreRequiredPrompt] = useState<string | null>(null);
+  const storeReady = hasConfiguredStore(store);
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const accountMenuRef = useRef<HTMLDivElement>(null);
@@ -111,7 +114,13 @@ export function DashboardHeader() {
         <div className="flex items-center gap-1 sm:gap-3 shrink-0">
           {/* Quick QR button */}
           <button
-            onClick={() => setShowStoreQR(true)}
+            onClick={() => {
+              if (!storeReady) {
+                setStoreRequiredPrompt("Bạn cần tạo cửa hàng trước để lấy mã QR và đường dẫn cửa hàng.");
+                return;
+              }
+              setShowStoreQR(true);
+            }}
             className="p-1.5 sm:px-3 sm:py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 hover:bg-[#E6F7F4] hover:text-[#007C73] dark:hover:bg-teal-950/40 rounded-xl transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             title="Mã QR Cửa Hàng"
           >
@@ -121,13 +130,26 @@ export function DashboardHeader() {
 
           {/* Quick Actions */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            <Link
-              href="/sell/offers?create=true"
-              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-white bg-[#00A88F] hover:bg-[#007C73] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0"
-            >
-              <Tag className="w-3.5 h-3.5 shrink-0" />
-              <span>+ Offer</span>
-            </Link>
+            {storeReady ? (
+              <Link
+                href="/sell/offers?create=true"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-white bg-[#00A88F] hover:bg-[#007C73] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0"
+              >
+                <Tag className="w-3.5 h-3.5 shrink-0" />
+                <span>+ Offer</span>
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  setStoreRequiredPrompt("Hãy tạo cửa hàng trước khi thêm sản phẩm hoặc tạo Offer bán hàng.")
+                }
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-white bg-[#00A88F] hover:bg-[#007C73] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Tag className="w-3.5 h-3.5 shrink-0" />
+                <span>+ Offer</span>
+              </button>
+            )}
 
             <Link
               href="/buy/requests?create=true"
@@ -354,6 +376,13 @@ export function DashboardHeader() {
         url={storeUrl}
         title="Mã QR Cửa Hàng"
         subtitle={`Quét để mở trực tiếp ${store.store_name}`}
+      />
+
+      {/* Store Required Modal */}
+      <StoreRequiredModal
+        isOpen={Boolean(storeRequiredPrompt)}
+        onClose={() => setStoreRequiredPrompt(null)}
+        description={storeRequiredPrompt || undefined}
       />
     </>
   );

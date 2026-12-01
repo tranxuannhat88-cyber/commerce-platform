@@ -1,6 +1,7 @@
 "use client";
 
 import { DarkSelect } from "@/components/shared/dark-select";
+import { hasConfiguredStore, StoreRequiredModal } from "@/components/shared/store-required-notice";
 
 import { useState, useEffect, useMemo, Suspense } from "react";
 import {
@@ -398,16 +399,22 @@ function OffersContent() {
 
   const router = useRouter();
   const searchParams = useSearchParams();
+  const storeReady = hasConfiguredStore(store);
+  const [storeRequiredPrompt, setStoreRequiredPrompt] = useState<string | null>(null);
 
   useEffect(() => {
     if (searchParams.get("create") === "true") {
+      if (!storeReady) {
+        setStoreRequiredPrompt("Hãy tạo cửa hàng trước khi thêm sản phẩm hoặc tạo Offer bán hàng.");
+        return;
+      }
       setEditingOffer(null);
       setFormName("");
       setFormShortDesc("");
       setCatalogItemsList([createDefaultItem()]);
       setIsCreateOpen(true);
     }
-  }, [searchParams]);
+  }, [searchParams, storeReady]);
 
   useEffect(() => {
     if (store.payment_settings?.bank_account_no) {
@@ -579,6 +586,10 @@ function OffersContent() {
   };
 
   const handleOpenCreateProductInLibrary = (prod?: Product) => {
+    if (!storeReady) {
+      setStoreRequiredPrompt("Hãy tạo cửa hàng trước khi thêm sản phẩm vào Thư viện.");
+      return;
+    }
     if (prod) {
       setEditingLibraryProduct(prod);
       setLibProdItem({
@@ -1586,7 +1597,13 @@ function OffersContent() {
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={() => handleOpenManageBankAccounts()}
+            onClick={() => {
+              if (!storeReady) {
+                setStoreRequiredPrompt("Hãy tạo cửa hàng trước khi thiết lập tài khoản ngân hàng nhận tiền.");
+                return;
+              }
+              handleOpenManageBankAccounts();
+            }}
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-200 text-xs font-bold transition-all cursor-pointer shadow-2xs"
             title="Quản lý tài khoản ngân hàng và mã VietQR nhận tiền"
           >
@@ -1609,11 +1626,15 @@ function OffersContent() {
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-md shadow-purple-600/20 transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>+ Thêm Sản Phẩm Vào Thư Viện</span>
+              <span>Thêm Sản Phẩm Vào Thư Viện</span>
             </button>
           ) : (
             <button
               onClick={() => {
+                if (!storeReady) {
+                  setStoreRequiredPrompt("Hãy tạo cửa hàng trước khi tạo Offer mới.");
+                  return;
+                }
                 setEditingOffer(null);
                 setOfferFormError(null);
                 setComboDiscountMode("NONE");
@@ -1686,10 +1707,10 @@ function OffersContent() {
             </div>
             <button
               onClick={() => handleOpenCreateProductInLibrary()}
-              className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+              className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs inline-flex items-center gap-2 shrink-0 cursor-pointer shadow-xs"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>+ Thêm Sản Phẩm Mới</span>
+              <Plus className="w-4 h-4" />
+              <span>Thêm Sản Phẩm Mới</span>
             </button>
           </div>
 
@@ -1697,13 +1718,16 @@ function OffersContent() {
             <div className="text-center py-12 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 p-8 space-y-3">
               <Package className="w-12 h-12 text-neutral-300 mx-auto" />
               <p className="text-sm font-bold text-neutral-700 dark:text-neutral-300">
-                Chưa có sản phẩm nào trong thư viện phù hợp với từ khóa tìm kiếm
+                {searchQuery.trim()
+                  ? "Chưa có sản phẩm nào trong thư viện phù hợp với từ khóa tìm kiếm"
+                  : "Chưa có sản phẩm nào trong thư viện"}
               </p>
               <button
                 onClick={() => handleOpenCreateProductInLibrary()}
-                className="px-4 py-2 rounded-xl bg-purple-600 text-white text-xs font-bold cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold cursor-pointer transition-colors"
               >
-                + Thêm Sản Phẩm Đầu Tiên
+                <Plus className="w-4 h-4" />
+                <span>Thêm Sản Phẩm Đầu Tiên</span>
               </button>
             </div>
           ) : (
@@ -2577,7 +2601,7 @@ function OffersContent() {
                       className="w-full py-2.5 px-4 rounded-2xl border-2 border-dashed border-emerald-400 dark:border-emerald-700 bg-emerald-50/60 dark:bg-emerald-950/30 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
                     >
                       <Plus className="w-4 h-4 text-emerald-600" />
-                      <span>+ Thêm Sản Phẩm Mới</span>
+                      <span>Thêm Sản Phẩm Mới</span>
                     </button>
 
                     <button
@@ -4451,6 +4475,11 @@ function OffersContent() {
           variant="danger"
         />
       )}
+      <StoreRequiredModal
+        isOpen={Boolean(storeRequiredPrompt)}
+        onClose={() => setStoreRequiredPrompt(null)}
+        description={storeRequiredPrompt || undefined}
+      />
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCommerceStore } from "@/lib/db/store";
 import { AppUrlService } from "@/lib/services/url";
 import { QRModal } from "@/components/shared/qr-modal";
+import { hasConfiguredStore, StoreRequiredModal } from "@/components/shared/store-required-notice";
 import { PublicStoreView } from "@/components/storefront/public/public-store-view";
 import { StoreEditorHeader } from "@/components/store-editor/store-editor-header";
 import { StoreCustomizationPanel } from "@/components/store-editor/store-customization-panel";
@@ -410,14 +411,29 @@ export default function MyStoreLiveEditorPage() {
     await persistDirectStoreUpdate(updatedStore, "Không thể xóa ảnh bìa cửa hàng.");
   };
 
+  const [storeRequiredPrompt, setStoreRequiredPrompt] = useState<string | null>(null);
+  const storeReady = hasConfiguredStore(store);
+
+  const requireStoreOr = (message: string, action: () => void) => {
+    if (!storeReady) {
+      setStoreRequiredPrompt(message);
+      return;
+    }
+    action();
+  };
+
   return (
     <div className="space-y-4 max-w-full">
       {/* 1. TOP HEADER & TOOLBAR */}
       <StoreEditorHeader
         previewDevice={previewDevice}
         onDeviceChange={setPreviewDevice}
-        onShare={() => setShowQR(true)}
+        onShare={() =>
+          requireStoreOr("Bạn cần tạo cửa hàng trước để chia sẻ mã QR và liên kết cửa hàng.", () => setShowQR(true))
+        }
         publicStoreUrl={storeUrl}
+        hasStore={storeReady}
+        onRequireStore={(msg) => setStoreRequiredPrompt(msg)}
       />
 
       {/* 2. THREE-ZONE ARCHITECTURE: CENTER PREVIEW + RIGHT CUSTOMIZATION PANEL */}
@@ -493,22 +509,42 @@ export default function MyStoreLiveEditorPage() {
         </div>
 
         {/* RIGHT: STREAMLINED CUSTOMIZATION PANEL (NO LOGO/BANNER, COLLAPSIBLE) */}
-        <StoreCustomizationPanel
-          customization={customization}
-          isSaving={isSaving}
-          hasUnsavedChanges={hasUnsavedChanges}
-          isOpen={isPanelOpen}
-          onToggleOpen={() => setIsPanelOpen(!isPanelOpen)}
-          onUpdate={handleUpdate}
-          onSave={handleSave}
-          onReset={handleReset}
-          activeTemplateName={customization.active_template_name}
-          isPremiumTemplate={customization.is_premium_template}
-          templatePrice={activeTemplate?.price}
-          onChangeTemplate={() => setShowTemplates(true)}
-          saveError={saveError}
-          saveSuccessMsg={saveSuccessMsg}
-        />
+        <div className={!storeReady ? "relative w-full lg:w-auto shrink-0" : "w-full lg:w-auto shrink-0"}>
+          <div className={!storeReady ? "opacity-70 pointer-events-none select-none" : undefined}>
+            <StoreCustomizationPanel
+              customization={customization}
+              isSaving={isSaving}
+              hasUnsavedChanges={hasUnsavedChanges}
+              isOpen={isPanelOpen}
+              onToggleOpen={() => setIsPanelOpen(!isPanelOpen)}
+              onUpdate={handleUpdate}
+              onSave={() =>
+                requireStoreOr("Bạn cần tạo cửa hàng trước khi lưu tùy chỉnh giao diện.", () => {
+                  void handleSave();
+                })
+              }
+              onReset={handleReset}
+              activeTemplateName={customization.active_template_name}
+              isPremiumTemplate={customization.is_premium_template}
+              templatePrice={activeTemplate?.price}
+              onChangeTemplate={() =>
+                requireStoreOr("Bạn cần tạo cửa hàng trước khi đổi mẫu giao diện.", () => setShowTemplates(true))
+              }
+              saveError={saveError}
+              saveSuccessMsg={saveSuccessMsg}
+            />
+          </div>
+          {!storeReady && (
+            <button
+              type="button"
+              onClick={() =>
+                setStoreRequiredPrompt("Hãy tạo cửa hàng trước khi tùy chỉnh giao diện cửa hàng.")
+              }
+              aria-label="Tạo cửa hàng để tùy chỉnh giao diện"
+              className="absolute inset-0 z-10 cursor-pointer rounded-3xl"
+            />
+          )}
+        </div>
       </div>
 
       {/* 3. DIRECT EDITING MODALS */}
@@ -556,6 +592,12 @@ export default function MyStoreLiveEditorPage() {
         onOpenPurchase={(tpl) => {
           handleSelectTemplate(tpl);
         }}
+      />
+
+      <StoreRequiredModal
+        isOpen={Boolean(storeRequiredPrompt)}
+        onClose={() => setStoreRequiredPrompt(null)}
+        description={storeRequiredPrompt || undefined}
       />
     </div>
   );

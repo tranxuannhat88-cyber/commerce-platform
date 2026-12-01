@@ -597,7 +597,7 @@ export function useCommerceStore() {
           }
           setCurrentUserState((prev) => {
             const now = new Date().toISOString();
-            return {
+            const nextUser: UserIdentity = {
               user_code: prev?.user_code || data.user.id,
               status: prev?.status || "ACTIVE",
               is_phone_verified: prev?.is_phone_verified ?? true,
@@ -610,6 +610,8 @@ export function useCommerceStore() {
               primary_phone: data.user.phone_normalized || prev?.primary_phone || "",
               primary_email: data.user.primary_email ?? prev?.primary_email,
             };
+            setStored(STORAGE_KEYS.USER, nextUser);
+            return nextUser;
           });
           const billingActorId =
             storedActiveContext?.actor_id || data.user.personal_actor_id || data.user.id;
@@ -823,7 +825,9 @@ export function useCommerceStore() {
           const sListLatest = getStored<Subscription[]>(STORAGE_KEYS.SUBSCRIPTIONS, INITIAL_SUBSCRIPTIONS);
           const ctxLatest = getStored<WorkContext | null>(STORAGE_KEYS.ACTIVE_CONTEXT, null);
 
-          setCurrentUserState(uLatest);
+          if (updatedKey === STORAGE_KEYS.USER || uLatest) {
+            setCurrentUserState(uLatest);
+          }
 
           const actorName = uLatest?.full_name || pLatest.display_name || "Cá nhân";
           const actorObj: PersonalActor = {

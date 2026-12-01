@@ -232,8 +232,8 @@ export default function SecuritySettingsPage() {
   if (!currentUser) {
     return (
       <div className="p-8 text-center space-y-4">
-        <p className="text-xs text-neutral-500">Vui lòng đăng nhập để quản lý bảo mật.</p>
-        <Link href="/login" className="px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl">
+        <p className="text-sm text-neutral-500 dark:text-neutral-400">Vui lòng đăng nhập để quản lý bảo mật.</p>
+        <Link href="/login" className="inline-flex items-center justify-center px-5 py-2.5 bg-[#00A88F] hover:bg-[#007C73] text-white text-sm font-bold rounded-xl transition-colors">
           Đăng nhập ngay
         </Link>
       </div>

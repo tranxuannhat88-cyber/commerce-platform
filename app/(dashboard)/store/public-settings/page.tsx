@@ -20,6 +20,7 @@ import {
   Info,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
+import { hasConfiguredStore, StoreRequiredModal } from "@/components/shared/store-required-notice";
 import { StorePublicSettings, StorePolicySettings } from "@/types";
 import { DEFAULT_STORE_PUBLIC_SETTINGS } from "@/lib/storefront/seller-profile-service";
 import { DEFAULT_STORE_POLICIES } from "@/lib/storefront/storefront-service";
@@ -32,7 +33,9 @@ export default function StorePublicSettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const savingRef = useRef(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [storeRequiredPrompt, setStoreRequiredPrompt] = useState<string | null>(null);
   const lastHydratedKeyRef = useRef<string>("");
+  const storeReady = hasConfiguredStore(store);
 
   // Form State for Public Settings
   const [publicSettings, setPublicSettings] = useState<StorePublicSettings>(
@@ -63,6 +66,10 @@ export default function StorePublicSettingsPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!storeReady) {
+      setStoreRequiredPrompt("Bạn cần tạo cửa hàng trước khi lưu cấu hình hiển thị công khai.");
+      return;
+    }
     if (savingRef.current) return;
     savingRef.current = true;
     setIsDirty(true);
@@ -105,23 +112,50 @@ export default function StorePublicSettingsPage() {
 
         {/* Quick View Links */}
         <div className="flex items-center gap-2">
-          <Link
-            href={`/${store.slug}`}
-            target="_blank"
-            title="Xem trang cửa hàng giống như khách hàng nhìn thấy."
-            className="px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 transition-colors"
-          >
-            <span>Xem cửa hàng</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </Link>
-          <Link
-            href={`/seller/${store.slug}`}
-            target="_blank"
-            className="px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-xs font-bold flex items-center gap-1.5 transition-colors"
-          >
-            <span>Xem hồ sơ người bán</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </Link>
+          {storeReady ? (
+            <>
+              <Link
+                href={`/${store.slug}`}
+                target="_blank"
+                title="Xem trang cửa hàng giống như khách hàng nhìn thấy."
+                className="px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 transition-colors"
+              >
+                <span>Xem cửa hàng</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </Link>
+              <Link
+                href={`/seller/${store.slug}`}
+                target="_blank"
+                className="px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-xs font-bold flex items-center gap-1.5 transition-colors"
+              >
+                <span>Xem hồ sơ người bán</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </Link>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  setStoreRequiredPrompt("Bạn cần tạo cửa hàng trước để xem trang cửa hàng công khai.")
+                }
+                className="px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <span>Xem cửa hàng</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setStoreRequiredPrompt("Bạn cần tạo cửa hàng trước để xem hồ sơ người bán.")
+                }
+                className="px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <span>Xem hồ sơ người bán</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -151,7 +185,8 @@ export default function StorePublicSettingsPage() {
         </div>
       </div>
 
-      <form onSubmit={handleSave} onChangeCapture={() => { if (savingRef.current) return; setIsDirty(true); setSavedSuccess(false); }} className="space-y-6">
+      <div className={!storeReady ? "relative" : undefined}>
+      <form onSubmit={handleSave} onChangeCapture={() => { if (savingRef.current) return; setIsDirty(true); setSavedSuccess(false); }} className={`space-y-6 ${!storeReady ? "opacity-70 pointer-events-none select-none" : ""}`}>
         <fieldset disabled={isSaving} className="space-y-6 disabled:opacity-75">
         {/* Section 1: Brand & Identity */}
         <div className="p-6 rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 space-y-4 shadow-2xs">
@@ -441,6 +476,23 @@ export default function StorePublicSettingsPage() {
         </div>
         </fieldset>
       </form>
+      {!storeReady && (
+        <button
+          type="button"
+          onClick={() =>
+            setStoreRequiredPrompt("Hãy tạo cửa hàng trước khi cấu hình hiển thị công khai và chính sách bán hàng.")
+          }
+          aria-label="Tạo cửa hàng để cấu hình hiển thị công khai"
+          className="absolute inset-0 z-10 cursor-pointer rounded-3xl"
+        />
+      )}
+      </div>
+
+      <StoreRequiredModal
+        isOpen={Boolean(storeRequiredPrompt)}
+        onClose={() => setStoreRequiredPrompt(null)}
+        description={storeRequiredPrompt || undefined}
+      />
     </div>
   );
 }

@@ -25,11 +25,13 @@ import {
   ChevronRight,
   Activity,
   Tag,
+  Plus,
 } from "lucide-react";
 import { useCommerceStore } from "@/lib/db/store";
 import { formatVND, formatNumber, formatDate } from "@/lib/utils";
 import { CopyButton } from "@/components/shared/copy-button";
 import { QRModal } from "@/components/shared/qr-modal";
+import { hasConfiguredStore } from "@/components/shared/store-required-notice";
 import { AppUrlService } from "@/lib/services/url";
 import confetti from "canvas-confetti";
 
@@ -109,7 +111,7 @@ export default function DashboardPage() {
   const quickActions = [
     {
       label: "Cửa hàng",
-      href: store.slug ? `/s/${store.slug}` : "/store",
+      href: hasConfiguredStore(store) ? `/s/${store.slug}` : "/store-settings",
       icon: Store,
       color: "text-[#00A88F] bg-[#E6F7F4] dark:bg-teal-950/60",
       border: "border-teal-200/70 dark:border-teal-900/50",
@@ -176,14 +178,20 @@ export default function DashboardPage() {
                 {actorName}
               </h2>
               <p className="text-xs sm:text-sm text-neutral-300">
-                Mã định danh: <span className="font-mono text-neutral-300">{store.slug || "hinex-node"}</span> • Hệ sinh thái giao dịch số Hinex
+                {hasConfiguredStore(store) ? (
+                  <>
+                    Mã định danh: <span className="font-mono text-neutral-300">{store.slug}</span> • Hệ sinh thái giao dịch số Hinex
+                  </>
+                ) : (
+                  <>Chưa thiết lập cửa hàng • Hệ sinh thái giao dịch số Hinex</>
+                )}
               </p>
             </div>
           </div>
 
           {/* Quick Actions & Store QR */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {store.slug ? (
+            {hasConfiguredStore(store) ? (
               <>
                 <button
                   onClick={() => setSelectedQR({ url: storeUrl, title: "QR Cửa Hàng", subtitle: store.store_name })}
@@ -200,10 +208,11 @@ export default function DashboardPage() {
               </>
             ) : (
               <Link
-                href="/store"
+                href="/store-settings"
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white text-xs font-bold shadow-lg shadow-teal-900/40 transition-all cursor-pointer"
               >
-                <span>+ Tạo Cửa Hàng Đầu Tiên</span>
+                <Plus className="w-4 h-4" />
+                <span>Tạo Cửa Hàng Đầu Tiên</span>
                 <ArrowRight className="w-4 h-4" />
               </Link>
             )}
@@ -352,10 +361,11 @@ export default function DashboardPage() {
           <div className="py-8 text-center rounded-2xl bg-neutral-50 dark:bg-neutral-800/40 border border-dashed border-neutral-200 dark:border-neutral-700 space-y-2">
             <p className="text-xs text-neutral-400 font-medium">Chưa có giao dịch hoặc đơn hàng nào</p>
             <Link
-              href="/sell/offers"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white font-bold text-xs transition-colors shadow-xs"
+              href={hasConfiguredStore(store) ? "/sell/offers" : "/store-settings"}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white font-bold text-xs transition-colors shadow-xs"
             >
-              <span>+ Tạo Offer để bắt đầu bán</span>
+              <Plus className="w-4 h-4" />
+              <span>{hasConfiguredStore(store) ? "Tạo Offer để bắt đầu bán" : "Tạo Cửa Hàng Đầu Tiên"}</span>
             </Link>
           </div>
         ) : (
@@ -455,10 +465,11 @@ export default function DashboardPage() {
               <div className="p-6 text-center rounded-2xl bg-neutral-50 dark:bg-neutral-800/40 border border-dashed border-neutral-200 dark:border-neutral-700 space-y-2">
                 <p className="text-xs text-neutral-400 font-medium">Chưa có sản phẩm hoặc dịch vụ nào</p>
                 <Link
-                  href="/sell/offers"
+                  href={hasConfiguredStore(store) ? "/sell/offers" : "/store-settings"}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white font-bold text-xs transition-colors shadow-xs"
                 >
-                  <span>+ Tạo Offer Đầu Tiên</span>
+                  <Plus className="w-4 h-4" />
+                  <span>{hasConfiguredStore(store) ? "Tạo Offer Đầu Tiên" : "Tạo Cửa Hàng Đầu Tiên"}</span>
                 </Link>
               </div>
             ) : (
@@ -622,7 +633,8 @@ export default function DashboardPage() {
                   href="/buy/requests"
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-colors shadow-xs"
                 >
-                  <span>+ Tạo Yêu Cầu Đầu Tiên</span>
+                  <Plus className="w-4 h-4" />
+                  <span>Tạo Yêu Cầu Đầu Tiên</span>
                 </Link>
               </div>
             ) : (
