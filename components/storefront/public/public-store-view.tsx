@@ -159,20 +159,29 @@ function PublicStoreInnerView({ initialData, storeSlug, customizationOverrides }
   }, [initialData, clientStore, clientOrg, clientProducts, clientOffers, clientReviews, clientOrders, storeSlug]);
 
   if (!effectiveData) {
+    const isEditorPreview = Boolean(customizationOverrides?.isEditable);
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center bg-neutral-50 dark:bg-neutral-950 font-sans">
-        <div className="w-16 h-16 rounded-3xl bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center text-2xl mb-4">
+      <div
+        className={`${
+          isEditorPreview ? "min-h-[420px] h-full" : "min-h-screen"
+        } flex flex-col items-center justify-center p-6 sm:p-8 text-center bg-neutral-50 dark:bg-neutral-950 font-sans`}
+      >
+        <div className="w-16 h-16 rounded-3xl bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center text-3xl mb-4">
           🏬
         </div>
-        <h2 className="text-xl font-bold text-neutral-900 dark:text-neutral-100">Cửa hàng không tồn tại</h2>
-        <p className="text-xs text-neutral-500 max-w-sm mt-1 mb-6">
-          Đường dẫn cửa hàng này không tồn tại hoặc đã được thay đổi. Vui lòng kiểm tra lại đường link.
+        <h2 className="text-xl sm:text-2xl font-bold text-neutral-900 dark:text-neutral-100">
+          {isEditorPreview ? "Bạn chưa thiết lập cửa hàng" : "Cửa hàng không tồn tại"}
+        </h2>
+        <p className="text-sm sm:text-base text-neutral-600 dark:text-neutral-300 leading-relaxed max-w-md mt-2 mb-6">
+          {isEditorPreview
+            ? "Hãy tạo cửa hàng và chọn đường dẫn (/s/...) để bắt đầu tùy chỉnh giao diện và đăng bán sản phẩm."
+            : "Đường dẫn cửa hàng này không tồn tại hoặc đã được thay đổi. Vui lòng kiểm tra lại đường link."}
         </p>
         <Link
-          href="/"
-          className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all shadow-md"
+          href={isEditorPreview ? "/store-settings" : "/"}
+          className="px-6 py-3 rounded-xl bg-[#00A88F] hover:bg-[#007C73] text-white text-sm font-bold transition-all shadow-md"
         >
-          Về Trang Chủ
+          {isEditorPreview ? "Tạo cửa hàng ngay" : "Về trang chủ"}
         </Link>
       </div>
     );
