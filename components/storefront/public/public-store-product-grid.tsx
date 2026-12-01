@@ -139,20 +139,20 @@ export function PublicStoreProductGrid({
                   </h3>
 
                   {/* Price */}
-                  <div className="flex flex-wrap items-baseline gap-1 pt-0.5 min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-1.5 pt-0.5 min-w-0">
                     <span
-                      className={`${previewDevice === "MOBILE" ? "text-xs" : "text-xs sm:text-base"} font-black tracking-tight break-all`}
+                      className={`${previewDevice === "MOBILE" ? "text-sm" : "text-base sm:text-lg"} font-black tracking-tight break-all`}
                       style={{ color: product.price > 0 ? brandColor : undefined }}
                     >
                       {productPriceText}
                     </span>
                     {product.compare_at_price && product.compare_at_price > product.price && (
-                      <span className="text-[10px] sm:text-xs text-neutral-400 line-through">
+                      <span className="text-xs text-neutral-400 line-through">
                         {formatVND(product.compare_at_price)}
                       </span>
                     )}
                     {product.unit && product.price > 0 && (
-                      <span className="text-[10px] text-neutral-400">/{product.unit}</span>
+                      <span className="text-xs text-neutral-400">/{product.unit}</span>
                     )}
                   </div>
 

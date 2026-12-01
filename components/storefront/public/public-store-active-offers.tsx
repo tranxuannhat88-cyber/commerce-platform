@@ -116,20 +116,20 @@ export function PublicStoreActiveOffers({
                   </h3>
 
                   <div className="flex items-baseline gap-2 flex-wrap">
-                    <span className="text-base sm:text-lg font-black" style={{ color: brandColor }}>
+                    <span className="text-lg sm:text-xl font-black" style={{ color: brandColor }}>
                       {isCombo ? formatVND(offer.price) : isCatalog ? `Từ ${formatVND(minCatalogPrice)}` : formatVND(offer.price)}
                     </span>
                     {isCombo && comboOriginal && comboOriginal > offer.price ? (
-                      <span className="text-xs text-neutral-400 line-through">
+                      <span className="text-xs sm:text-sm text-neutral-400 line-through">
                         {formatVND(comboOriginal)}
                       </span>
                     ) : offer.compare_at_price ? (
-                      <span className="text-xs text-neutral-400 line-through">
+                      <span className="text-xs sm:text-sm text-neutral-400 line-through">
                         {formatVND(offer.compare_at_price)}
                       </span>
                     ) : null}
                     {offer.service_unit && !isCombo && (
-                      <span className="text-xs text-neutral-400">/{offer.service_unit}</span>
+                      <span className="text-xs sm:text-sm text-neutral-400">/{offer.service_unit}</span>
                     )}
                   </div>
 
